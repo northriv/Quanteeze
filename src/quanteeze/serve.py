@@ -457,7 +457,7 @@ def _load_serving(*args, **kwargs):
         gb = on_demand
         if gb == 'auto':
             gb = _auto_gb(resident, space)
-        n_experts = switches[0].gate_proj.weight.shape[0]
+        n_experts = switches[0].up_proj.weight.shape[0]
         expert_bytes = experts_bytes / (len(switches) * n_experts)
         if experts_gguf is not None:
             source = experts_gguf

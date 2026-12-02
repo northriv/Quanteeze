@@ -612,9 +612,9 @@ def lower_model(layers, path, bits, group_size=None, on_layer=None):
     ]
     try:
         for idx, (layer_idx, switch) in enumerate(moe_layers):
-            n_experts = reader.count(layer_idx, 'gate_proj')
+            n_experts = reader.count(layer_idx, 'up_proj')
             all_ids = np.arange(n_experts, dtype=np.int64)
-            for p in PROJECTIONS:
+            for p in arch.projections(switch):
                 w, s, b = reader.experts(layer_idx, p, all_ids)
                 if w.ndim == 4:
                     eff_bits = ggml_quants.FORMAT_BITS[bits_spec]
@@ -714,8 +714,8 @@ def cached_checkpoint(layers, path, bits, group_size=None, on_layer=None):
             if arch.switch_of(layer) is not None and parallel.own_layer(i)
         ]
         for idx, layer_idx in enumerate(moe_indices):
-            n_experts = reader.count(layer_idx, 'gate_proj')
-            for p in PROJECTIONS:
+            n_experts = reader.count(layer_idx, 'up_proj')
+            for p in arch.projections(arch.switch_of(layers[layer_idx])):
                 reader.cache.ensure(
                     layer_idx, p, n_experts,
                     lambda ids, l=layer_idx, proj=p: reader._computed(l, proj, ids),

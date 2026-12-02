@@ -53,6 +53,7 @@ register(Arch('deepseek_v4', 'quanteeze.arch.deepseek_v4'))
 register(Arch('deepseek_v41', 'quanteeze.arch.deepseek_v41',
               not_held=r'^(mtp|vision|aligner)\.|^embed\.weight$'))
 register(Arch('glm5_next', 'quanteeze.arch.glm5_next'))
+register(Arch('ergo', 'quanteeze.arch.ergo'))
 
 
 def get(model_type):
@@ -113,11 +114,21 @@ def decoder_layers(model):
 
 
 def is_experts(module):
-    """Whether `module` is a routed-expert `SwitchGLU` or `DemandSwitchGLU`."""
+    """Whether `module` is a routed-expert `SwitchGLU` or `DemandSwitchGLU`: its up and down projections stacked over
+    the experts, and its gate too where it has one (Amazon Ergo's experts have none)."""
     if type(module).__name__ == 'DemandSwitchGLU':
         return True
-    projections = [getattr(module, p, None) for p in PROJECTIONS]
-    return all(getattr(getattr(p, 'weight', None), 'ndim', 0) in (3, 4) for p in projections)
+
+    def stacked(p):
+        return getattr(getattr(p, 'weight', None), 'ndim', 0) in (3, 4)
+    gate = getattr(module, 'gate_proj', None)
+    return (stacked(getattr(module, 'up_proj', None)) and stacked(getattr(module, 'down_proj', None))
+            and (gate is None or stacked(gate)))
+
+
+def projections(switch):
+    """The projections a routed-expert switch has, in PROJECTIONS' order: gate, up and down, or up and down alone."""
+    return tuple(p for p in PROJECTIONS if getattr(switch, p, None) is not None)
 
 
 def _walk(obj, path):

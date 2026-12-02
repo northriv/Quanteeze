@@ -22,9 +22,10 @@ from . import per_load
 
 PROJECTIONS = {'gate_proj': 'ffn_gate_exps', 'up_proj': 'ffn_up_exps', 'down_proj': 'ffn_down_exps'}
 NAMES = ('weight', 'scales', 'biases')
-_SAFETENSORS = {'U8': np.uint8, 'U32': np.uint32, 'BF16': np.uint16, 'F16': np.float16, 'F32': np.float32,
+_SAFETENSORS = {'FP4': np.uint8, 'U8': np.uint8, 'U32': np.uint32, 'BF16': np.uint16, 'F16': np.float16, 'F32': np.float32,
                 'I8': np.uint8, 'F8_E8M0': np.uint8, 'F8_E4M3': np.uint8}
-_PACKED = ('I8',)                     # DeepSeek's own FP4 experts: two values a byte, read as MLX's uint32 words
+_PACKED = ('I8', 'FP4')               # FP4 experts, two values a byte, read as MLX's uint32 words: DeepSeek's own
+                                      # (I8) and Amazon Ergo's (uint8, marked FP4 here: _name_published_experts)
 
 
 def read_rows(file, offset, shape, dtype, rows=None, cache=False, out=None):
@@ -83,6 +84,9 @@ EXPERT_RE = re.compile(r'^(.*\blayers)\.(\d+)\.(.+)\.(gate_proj|up_proj|down_pro
 # DeepSeek's own layout: one tensor an expert, w1 the gate, w3 the up and w2 the down projection
 PER_EXPERT_RE = re.compile(r'^(.*\blayers)\.(\d+)\.(.+)\.experts\.(\d+)\.(w1|w2|w3|gate_proj|up_proj|down_proj)'
                            r'\.(weight|scales?|biases)$')
+# Amazon Ergo's published layout: a layer's experts stacked, 'layers.<n>.feed_forward.up_proj' (MXFP4 blocks, uint8)
+# and '..._scale' (E8M0), up and down alone (no gate)
+PUBLISHED_RE = re.compile(r'^((?:.*\.)?layers)\.(\d+)\.feed_forward\.(up_proj|down_proj)(_scale)?$')
 PER_EXPERT_PROJECTIONS = {'w1': 'gate_proj', 'w3': 'up_proj', 'w2': 'down_proj',                  # DeepSeek's own
                           'gate_proj': 'gate_proj', 'up_proj': 'up_proj', 'down_proj': 'down_proj'}  # GLM-5.3's MLX build
 
@@ -107,6 +111,7 @@ class Checkpoint:
             for name, entry in header.items():
                 if name != '__metadata__':
                     self.tensors[name] = (file, entry['dtype'], tuple(entry['shape']), 8 + n + entry['data_offsets'][0])
+        self._name_published_experts()
         found = {}
         for name, (_, _, shape, _) in self.tensors.items():
             m = EXPERT_RE.match(name)
@@ -118,6 +123,28 @@ class Checkpoint:
             self.template = head + '.{layer}.' + path + '.{projection}.{name}'
         else:
             self._stack_per_expert()
+
+    def _name_published_experts(self):
+        """Amazon Ergo's published experts (PUBLISHED_RE) named as stacked experts are read here,
+        '<...>layers.<n>.feed_forward.switch_mlp.<projection>.weight' and '.scales', the uint8 blocks
+        marked FP4 (read as MLX's uint32 words); the names they had dropped (the load does not read
+        them: mlx-vlm names the model's own as its sanitize() says)."""
+        for name in [n for n in self.tensors if PUBLISHED_RE.match(n)]:
+            file, dtype, shape, offset = self.tensors[name]
+            m = PUBLISHED_RE.match(name)
+            if len(shape) != 3:
+                continue
+            part = 'scales' if m.group(4) else 'weight'
+            if part == 'weight' and dtype == 'U8':
+                dtype = 'FP4'
+            del self.tensors[name]
+            self.tensors[f'{m.group(1)}.{m.group(2)}.feed_forward.switch_mlp.{m.group(3)}.{part}'] = (
+                file, dtype, shape, offset)
+
+    def projections(self, layer):
+        """The projections a layer's routed experts have in the checkpoint, in PROJECTIONS' order:
+        gate, up and down, or up and down alone (Amazon Ergo)."""
+        return tuple(p for p in PROJECTIONS if self.has(layer, p, 'weight'))
 
     def _stack_per_expert(self):
         """Name each layer's per-expert tensors as one stacked tensor (DeepSeek's own layout)."""

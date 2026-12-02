@@ -724,6 +724,10 @@ def create_driver(demand):
     m = mode()
     if m == 'off':
         return None
+    from .q2_experts import PROJECTIONS
+    if tuple(getattr(demand, 'projections', PROJECTIONS)) != tuple(PROJECTIONS):
+        demand._stm_why = 'its experts are not of gate, up and down projections (the core registers three)'
+        return None
     ext = extension(quiet=(m == 'auto'))
     if ext is None:
         demand._stm_why = '_stm_core extension did not build'
