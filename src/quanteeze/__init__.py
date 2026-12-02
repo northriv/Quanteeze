@@ -184,3 +184,46 @@ for _name, _patch in PATCHES.items():
         _patch(sys.modules[_name])
 if not any(isinstance(f, _Patcher) for f in sys.meta_path):
     sys.meta_path.insert(0, _Patcher())
+
+# Model packages mlx-vlm does not have (quanteeze.vlm_models), under the names mlx-vlm's load imports by model_type.
+MODELS = {
+    'mlx_vlm.models.ergo': 'quanteeze.vlm_models.ergo',     # Amazon Ergo
+}
+
+
+class _AsModule(importlib.abc.Loader):
+    """Gives the module `target` under the name asked for."""
+
+    def __init__(self, target):
+        self.target = target
+
+    def create_module(self, spec):
+        return importlib.import_module(self.target)
+
+    def exec_module(self, module):
+        pass
+
+
+class _Models(importlib.abc.MetaPathFinder):
+    """MODELS[name] for `name`, where no package of mlx-vlm's own has it."""
+
+    def __init__(self):
+        self.busy = set()
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname not in MODELS or fullname in self.busy:
+            return None
+        self.busy.add(fullname)
+        try:
+            own = importlib.util.find_spec(fullname)
+        except ImportError:
+            own = None
+        finally:
+            self.busy.discard(fullname)
+        if own is not None:
+            return own
+        return importlib.util.spec_from_loader(fullname, _AsModule(MODELS[fullname]))
+
+
+if not any(isinstance(f, _Models) for f in sys.meta_path):
+    sys.meta_path.append(_Models())
