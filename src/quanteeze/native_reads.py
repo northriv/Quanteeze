@@ -138,6 +138,10 @@ def libs():
             py_lib.qz_rd_times.restype = None
             py_lib.qz_rd_backlog.argtypes = [ctypes.c_void_p]
             py_lib.qz_rd_backlog.restype = ctypes.c_int64
+            py_lib.qz_rd_help.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            py_lib.qz_rd_help.restype = None
+            py_lib.qz_rd_file_direct.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int]
+            py_lib.qz_rd_file_direct.restype = ctypes.c_int32
 
             c_lib.qz_rd_submit.argtypes = py_lib.qz_rd_submit.argtypes
             c_lib.qz_rd_submit.restype = ctypes.c_int64
@@ -159,6 +163,25 @@ def libs():
             _LIBS[0] = None
         _LIBS[1] = True
         return _LIBS[0]
+
+
+def direct_setting():
+    """Validated `QUANTEEZE_READ_DIRECT`: `'auto'` (O_DIRECT on Linux for files on local filesystems), `'on'` (every
+    file), or `'off'`."""
+    raw = (variables.get('QUANTEEZE_READ_DIRECT', variables.at_load()) or 'auto').strip().lower()
+    if raw not in ('auto', 'on', 'off'):
+        raise ValueError(f'QUANTEEZE_READ_DIRECT: auto, on, or off, not {raw}')
+    return raw
+
+
+def _on_network(path):
+    """Whether `path` is on a network filesystem (NFS, Lustre, SMB, ...: quanteeze.q2_experts.on_network), where
+    bypassing the page cache may cost more than it saves; unknown counts as network."""
+    from . import q2_experts
+    try:
+        return bool(q2_experts.on_network(path))
+    except Exception:                                   # noqa: BLE001 -- unknown: leave the file cache in use
+        return True
 
 
 def setting():
@@ -381,7 +404,8 @@ class NativeReadFuture:
 class Readers:
     """Lock-free C++ `pread` pool holding open cached and uncached FDs per checkpoint file."""
 
-    COUNTS = ('submitted', 'completed', 'cancelled', 'failed', 'bytes_read', 'refused')
+    COUNTS = ('submitted', 'completed', 'cancelled', 'failed', 'bytes_read', 'refused', 'helped', 'direct',
+              'direct_off')
 
     def __init__(self, workers):
         pair = libs()
@@ -393,6 +417,8 @@ class Readers:
         if not raw:
             raise RuntimeError('qz_rd_new returned NULL')
         self._raw_handle = ctypes.c_void_p(raw)
+        self._py.qz_rd_help(self._raw_handle, 0 if variables.off('QUANTEEZE_READ_HELP', variables.at_load()) else 1)
+        self._direct = direct_setting()
         self._lock = threading.Lock()
         self._closed = False
         self._last_counts = {k: 0 for k in self.COUNTS}
@@ -411,6 +437,8 @@ class Readers:
             raise RuntimeError(f'too many open files in native reader pool ({len(self._paths)})')
         self._file_ids[key] = fid
         self._paths.append(key)
+        if self._direct == 'on' or (self._direct == 'auto' and not _on_network(key)):
+            self._py.qz_rd_file_direct(self._raw_handle, fid, 1)
         return fid
 
     def file_id(self, path):

@@ -500,6 +500,8 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_DEMAND_PROMPT_GB` | `2` | Cap temporary GPU memory staged at once during on-demand prefill passes (GB). |
 | `QUANTEEZE_READ_THREADS` | `auto` | Expert reader threads (`auto`: 4 on local SSD, 16 on Lustre/GPFS/NFS). |
 | `QUANTEEZE_DEMAND_READ_NATIVE` | `auto` | Lock-free GIL-free C++ `pread` reader pool (`auto`: build & bit-check against Python; `off`: Python pool). |
+| `QUANTEEZE_READ_HELP` | `on` | With the C++ readers, a read of two or more segments of 256 KiB or more is shared with idle reader threads, the longest segments first (`off`: read by the thread that took it). |
+| `QUANTEEZE_READ_DIRECT` | `auto` | On Linux, reads past the file cache go by `O_DIRECT` through a 4 MB buffer per reader thread; a filesystem that refuses it is read the cached way as before (`auto`: local filesystems only, not NFS/Lustre/SMB; `on`: every file; `off`: none). |
 | `QUANTEEZE_DEMAND_STM` | `auto` | Bundled [`kamestm`](src/quanteeze/vendor/kamepoolalloc/README.md) C++20 STM placement, pass-lease, and lander engine (`auto` / `on` / `shadow` / `off`). |
 | `QUANTEEZE_NATIVE` | `on` | Auto-compile and load C++20 nanobind extensions (`off` for pure Python fallbacks; cached in `QUANTEEZE_CACHE_DIR`, default `~/.cache/quanteeze`). |
 
