@@ -130,14 +130,18 @@ def test_the_published_layout_is_read_as_the_model_s_own():
 
 
 def test_the_residual_gate_mixes_as_described_and_stays_exact_near_one():
+    """g * branch + keep * stream with g = sigmoid(w) and g^2 + keep^2 = 1, against the definition in float64."""
+    import numpy as np
     from quanteeze.vlm_models.ergo import Mix
-    mix = Mix(7)
-    w = mx.array([-20.0, -5.0, 0.0, 5.0, 10.0, 15.0, 20.0])
-    mix.scale = w
-    branch, stream = mx.ones((7,)) * 3.0, mx.ones((7,)) * 2.0
-    g = mx.sigmoid(w)
-    keep = mx.sqrt(1.0 + g) * mx.exp(-0.5 * mx.logaddexp(w, mx.array(0.0)))    # sqrt(1 + g) / sqrt(1 + e^w)
-    want = g * branch + keep * stream
-    got = mix(branch, stream)
-    assert mx.all(mx.abs(got - want) <= 1e-6 * mx.abs(want)).item()
-    assert (mix(mx.zeros((7,)), stream)[-1] / 2.0).item() > 0              # e^-10: kept, not cancelled to 0
+    w64 = np.array([-20.0, -5.0, -0.5, 0.0, 0.5, 5.0, 10.0, 15.0, 20.0])
+    g64 = 1.0 / (1.0 + np.exp(-w64))
+    keep64 = np.sqrt((1.0 + g64) / (1.0 + np.exp(w64)))          # sqrt(1 - g^2): (1 - g) = 1 / (1 + e^w)
+    assert np.allclose(g64 ** 2 + keep64 ** 2, 1.0, rtol=0, atol=1e-15)
+    mix = Mix(w64.size)
+    mix.scale = mx.array(w64.astype(np.float32))
+    branch, stream = 3.0 * np.ones_like(w64), 2.0 * np.ones_like(w64)
+    want = g64 * branch + keep64 * stream
+    got = np.array(mix(mx.array(branch.astype(np.float32)), mx.array(stream.astype(np.float32))), np.float64)
+    assert np.allclose(got, want, rtol=1e-6, atol=0)
+    kept = np.array(mix(mx.zeros((w64.size,)), mx.array(stream.astype(np.float32))), np.float64) / 2.0
+    assert np.allclose(kept, keep64, rtol=1e-6, atol=0)                # e^-10 kept, not cancelled to 0

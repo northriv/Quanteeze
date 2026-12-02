@@ -27,6 +27,7 @@ The published checkpoints are read as they are stored (`sanitize`): the routed e
 values a byte, the first in the low half) with E8M0 scales, one to 32 values, viewed as MLX's uint32 words; the shared
 expert's projections are stored [in, out] and transposed to MLX's [out, in]; the router's kernel stays [in, out].
 """
+import math
 from dataclasses import dataclass
 from typing import List, Optional, Union
 
@@ -44,45 +45,55 @@ STREAM = mx.float32                     # the residual stream
 
 @dataclass
 class ModelConfig(BaseModelConfig):
-    """The checkpoint's `config.json`, flat (no `text_config`)."""
+    """What this model reads of the checkpoint's `config.json` (flat: no `text_config`), the published model's values
+    by default."""
+    # the model as a whole
     model_type: str = 'ergo'
     vocab_size: int = 262144
     hidden_size: int = 8192
     num_hidden_layers: int = 64
+    rms_norm_eps: float = 1e-12
+    tie_word_embeddings: bool = False
+    eos_token_id: Optional[Union[int, List[int]]] = 1
+    max_position_embeddings: int = 1048576
+    # attention
     num_attention_heads: int = 64
     num_key_value_heads: int = 8
-    head_dim: Optional[int] = None
-    first_dense_intermediate_size: int = 32768
-    num_dense_blocks: int = 1
-    moe_intermediate_size: int = 4096
-    shared_intermediate_size: int = 8192
-    num_experts: int = 256
-    num_experts_per_tok: int = 8
-    moe_routed_scaling_factor: float = 8 ** 0.5
-    moe_routing_method: str = 'sigmoid_topk'
-    moe_expert_output_rms_norm: bool = True
-    rms_norm_eps: float = 1e-12
-    rope_theta: float = 1_000_000.0
+    head_dim: Optional[int] = None                  # None: hidden_size / num_attention_heads
+    rope_theta: float = 1.0e6
     local_attention_window: int = 512
     global_attention_every_n_layers: int = 4
     global_attention_scale: Optional[float] = None
-    max_position_embeddings: int = 1048576
-    tie_word_embeddings: bool = False
-    layer_types: Optional[List[str]] = None
-    bos_token_id: Optional[int] = 2
-    eos_token_id: Optional[Union[int, List[int]]] = 1
-    pad_token_id: Optional[int] = 0
+    layer_types: Optional[List[str]] = None         # as the config lists them, where it does (see attends_locally)
+    # the MLPs and the MoE blocks
+    num_dense_blocks: int = 1
+    first_dense_intermediate_size: int = 32768
+    num_experts: int = 256
+    num_experts_per_tok: int = 8
+    moe_intermediate_size: int = 4096
+    shared_intermediate_size: int = 8192
+    moe_routed_scaling_factor: float = math.sqrt(8)
+    moe_routing_method: str = 'sigmoid_topk'
+    moe_expert_output_rms_norm: bool = True
 
     def __post_init__(self):
-        if self.head_dim is None:
-            self.head_dim = self.hidden_size // self.num_attention_heads
-        if self.layer_types is None:
-            n = self.global_attention_every_n_layers
-            self.layer_types = ['full_attention' if (i + 1) % n == 0 else 'sliding_attention'
-                                for i in range(self.num_hidden_layers)]
         if self.moe_routing_method != 'sigmoid_topk' or not self.moe_expert_output_rms_norm:
             raise ValueError(f'Ergo: routing {self.moe_routing_method!r} with expert output norm '
                              f'{self.moe_expert_output_rms_norm} is not supported')
+
+
+def per_head(config):
+    """The size of an attention head."""
+    return config.head_dim or config.hidden_size // config.num_attention_heads
+
+
+def attends_locally(config, layer):
+    """Whether decoder layer `layer` attends to the local window (with rotary embeddings) rather than the whole
+    context: as the config's `layer_types` says where it lists them, else every `global_attention_every_n_layers`-th
+    layer is the whole context's."""
+    if config.layer_types:
+        return config.layer_types[layer] != 'full_attention'
+    return (layer + 1) % config.global_attention_every_n_layers != 0
 
 
 def _rms(x, weight, eps):
@@ -124,8 +135,8 @@ class Attention(nn.Module):
     def __init__(self, config, layer):
         super().__init__()
         self.heads, self.kv_heads, self.head_dim = (config.num_attention_heads, config.num_key_value_heads,
-                                                    config.head_dim)
-        self.local = config.layer_types[layer] == 'sliding_attention'
+                                                    per_head(config))
+        self.local = attends_locally(config, layer)
         hd = self.head_dim
         self.wqkv = nn.Linear(config.hidden_size, (self.heads + 2 * self.kv_heads) * hd, bias=False)
         self.wo = nn.Linear(self.heads * hd, config.hidden_size, bias=False)
@@ -302,7 +313,7 @@ class LanguageModel(nn.Module):
 
     @property
     def head_dim(self):
-        return self.config.head_dim
+        return per_head(self.config)
 
     @property
     def n_kv_heads(self):
