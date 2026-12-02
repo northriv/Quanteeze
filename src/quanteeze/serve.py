@@ -91,6 +91,7 @@ from . import (
     shutdown,
     sigmoid_router,
     stream,
+    thinking_marks,
     toolcalls,
     unindexed,
     variables,
@@ -329,6 +330,7 @@ def _load_serving(*args, **kwargs):
         print(f'quanteeze: {kind}\'s routed experts and projections quantized as the checkpoint stores them',
               file=sys.stderr, flush=True)
     if path and os.path.isdir(path):
+        thinking_marks.use(path)
         if embed_ssd.install(model, path) + vision_ssd.install(model, path):
             gc.collect()
             mx.clear_cache()

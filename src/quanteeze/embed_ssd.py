@@ -138,7 +138,8 @@ def install(model, path):
     if index is None:
         return 0
     base = next(
-        (f'{p}{n}' for n in (name, 'embed') for p in ('language_model.model.', 'model.language_model.', 'model.', '')
+        (f'{p}{n}' for n in (name, 'embed', 'tok_embeddings') for p in ('language_model.model.', 'model.language_model.',
+                                                                         'model.', '')
          if f'{p}{n}.weight' in index),
         None,
     )

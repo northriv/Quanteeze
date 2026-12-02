@@ -520,6 +520,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_HOST_NGRAM_GB` | `auto` | GB of n-gram tables cached in host RAM on discrete CUDA GPUs. |
 | `QUANTEEZE_VISION_SSD` | `auto` | Stream vision tower weights block by block via `mmap` when encoding images (`auto` / `on` / `off`). |
 | `QUANTEEZE_EMBED_SSD` | `off` | Stream untied token embeddings row by row via `mmap`. |
+| `QUANTEEZE_NON_EXPERT_BITS` | `auto` | Amazon Ergo: quantize the matrices beside the routed experts (attention, dense and shared MLPs, output head, and the token embedding unless `QUANTEEZE_EMBED_SSD` streams it) as the model loads (`auto`: 8 bits, ~51 GB → ~24.7 GB; `4`; `off`: as stored). |
 | `QUANTEEZE_APC_ENCRYPT` | `on` | Seal disk prefix-cache (APC) shards and checkpoints with convergent AES-256-GCM (`on` / `off`). |
 | `QUANTEEZE_APC_DISK_SECRET` | `~/.quanteeze/apc-secret` | 32-byte machine secret (`0600`, excluded from Time Machine on macOS) mixed via HMAC-SHA-256 into APC disk names and keys (`off`: prompt-only hashes). |
 | `QUANTEEZE_APC_READ_BACK_PLAIN` | `on` | Convert single-row, unpadded warm APC caches (without KV bits or draft models) back to plain `KVCache` / `ArraysCache` matching fresh requests (`quanteeze.apc_plain`), avoiding per-token batch extraction/copy overhead on Qwen3.5 / Qwen3.8-27B decode (`off`: keep `mlx-vlm` batch caches). |

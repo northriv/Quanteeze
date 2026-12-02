@@ -23,10 +23,12 @@ def checkpoint(tmp_path):
 
 
 def _load(path):
+    """The model as the server loads it: the published layout installed (its sanitize making the experts MXFP4
+    layers), then the arch's prepare (the matrices beside the experts to QUANTEEZE_NON_EXPERT_BITS)."""
     a = _arch()
     model = a.Model(a.ModelConfig.from_dict(dict(TINY)))
-    assert arch.get('ergo').prepare(model, path)
     model.load_weights(list(model.sanitize(mx.load(str(path / 'model.safetensors'))).items()), strict=True)
+    arch.get('ergo').prepare(model, path)
     mx.eval(model.parameters())
     return model
 

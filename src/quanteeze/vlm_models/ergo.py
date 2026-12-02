@@ -365,7 +365,13 @@ class Model(nn.Module):
         return self.language_model(input_ids, cache=cache, **kwargs)
 
     def sanitize(self, weights):
-        return sanitize(weights)
+        """The published layout's tensors as this tree's (`sanitize`); where they hold the routed experts as MXFP4
+        blocks with E8M0 scales (uint8), this tree's experts made MXFP4 layers first, so that mlx-vlm installs them
+        whatever the checkpoint's config says of its quantization."""
+        named = sanitize(weights)
+        if any(k.endswith('.switch_mlp.up_proj.scales') and v.dtype == mx.uint8 for k, v in named.items()):
+            mxfp4_experts(self)
+        return named
 
     @property
     def layers(self):
@@ -373,3 +379,15 @@ class Model(nn.Module):
 
     def make_cache(self):
         return self.language_model.make_cache()
+
+
+def mxfp4_experts(model):
+    """`model`'s routed experts (`switch_mlp`) made MXFP4 layers where they are not quantized yet.  Whether any was."""
+    found = []
+
+    def take(path, module):
+        ok = isinstance(module, SwitchLinear) and '.switch_mlp.' in f'.{path}.'
+        found.append(ok)
+        return ok
+    nn.quantize(model, group_size=32, bits=4, mode='mxfp4', class_predicate=take)
+    return any(found)
