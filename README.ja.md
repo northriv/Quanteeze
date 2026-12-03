@@ -16,7 +16,7 @@
 
 Apple Silicon Mac や NVIDIA GPU 搭載の Linux マシンで、巨大な MoE（Mixture-of-Experts）や VLM/LLM モデルをそのまま、または手軽に省メモリ化して配信できる MLX 推論サーバーです。均一な低ビット量子化や、形式検証済みのロックフリー C++20 STM（[`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm)）および 4 階層プールアロケータ（[`kamepoolalloc`](https://github.com/northriv/kamepoolalloc)）による自動 SSD / ホスト RAM ストリーミング、内蔵ブラウザ UI、さらに **OpenAI 互換 API（Responses API / Codex CLI 対応）** と **Anthropic Messages API（Claude Code 対応）** を標準で備えています。
 
-[クイックスタート（macOS）](#はじめて試す方へクイックスタート) · [アプリ接続（Claude Code / Codex / KAME）](#7-claude-codecodex-cli-や他のアプリからつなぐ) · [Linux（NVIDIA GPU）](#linuxnvidia-gpuのクイックスタート) · [実機ベンチマーク](#実機での動作速度例--experts-gguf) · [主な特徴・仕組み](#主な特徴仕組み) · [対応モデル](#対応モデルアーキテクチャ) · [環境変数リファレンス](#主な環境変数設定リファレンス) · [引用（Citing）](#引用citing) · [ライセンス](#ライセンスlicense)
+[クイックスタート（macOS）](#はじめて試す方へクイックスタート) · [アプリ接続（Claude Code / Codex / KAME）](#7-claude-codecodex-cli-や他のアプリからつなぐ) · [Linux（NVIDIA GPU）](#linuxnvidia-gpuのクイックスタート) · [Windows（WSL2）](#windowswsl2) · [実機ベンチマーク](#実機での動作速度例--experts-gguf) · [主な特徴・仕組み](#主な特徴仕組み) · [対応モデル](#対応モデルアーキテクチャ) · [環境変数リファレンス](#主な環境変数設定リファレンス) · [バージョン履歴](#バージョン履歴) · [引用（Citing）](#引用citing) · [ライセンス](#ライセンスlicense)
 
 ---
 
@@ -26,7 +26,7 @@ Apple Silicon Mac や NVIDIA GPU 搭載の Linux マシンで、巨大な MoE（
 
 ### 1. 必要なもの
 
-- **Apple Silicon の Mac**（大きな MoE モデルを快適に動かすならメモリ 32〜48 GB 以上推奨。均一な 2〜3 ビット量子化や自動 SSD ストリーミングにより、メモリ容量を超えるモデルも動作します）、または **NVIDIA GPU 搭載の Linux 機**（手順は [Linux（NVIDIA GPU）のクイックスタート](#linuxnvidia-gpuのクイックスタート)）
+- **Apple Silicon の Mac**（大きな MoE モデルを快適に動かすならメモリ 32〜48 GB 以上推奨。均一な 2〜3 ビット量子化や自動 SSD ストリーミングにより、メモリ容量を超えるモデルも動作します）、または **NVIDIA GPU 搭載の Linux 機**（手順は [Linux（NVIDIA GPU）のクイックスタート](#linuxnvidia-gpuのクイックスタート)。Windows では [WSL2](#windowswsl2) の上で動きます）
 - モデルを置く **SSD の空き容量**（モデルによって数十〜数百 GB。Thunderbolt / USB4 接続の高速な外付け NVMe SSD でも使えます）
 - **[uv](https://docs.astral.sh/uv/)**（Python 3.12 以上の環境と依存パッケージを自動で用意します）：
 
@@ -321,6 +321,18 @@ ssh -N -L 8765:127.0.0.1:8765 <Linux機>
 
 > **Linux での補足**：発熱に応じた自動減速（`QUANTEEZE_THROTTLE_AT`）は macOS 専用のため、Linux では動作しません。
 
+### Windows（WSL2）
+
+Windows では、WSL2 の Linux（Ubuntu 24.04、RTX 5060 Ti 16 GB・CUDA 12 で確認）の中で動きます。WSL の中で上の Linux の手順に従ってください。違いは次のとおりです。
+
+- **ドライバ**：Windows 用の NVIDIA ドライバだけを入れ、WSL の中には Linux 用の NVIDIA ドライバを入れません。WSL2 では GPU が `/dev/dxg` として見え（`/proc/driver/nvidia` はありません）、`nvidia-smi` は `/usr/lib/wsl/lib` にあります。Quanteeze は GPU の名前を CUDA ドライバから取り、`PATH` に `nvidia-smi` がないとき（systemd のサービスとして起動したときなど）もそこから見つけるので、CUDA 向けの既定値と GPU の数はネイティブの Linux と同じように決まります。
+- **CUDA のヘッダ**：最初のカーネルのコンパイルで MLX が `Can not find locations of CUDA headers` と止まるときは、仮想環境に CUDA ランタイムのヘッダを入れてください：`uv pip install nvidia-cuda-runtime-cu12`（12.9.79 で確認）。
+- **ファイルの置き場所**：チェックアウトとモデルは WSL のファイルシステム（例：`~/models`）に置きます。`/mnt/c` の下の Windows のドライブは、遅いファイル共有の層を通して読まれます。
+- **メモリ**：WSL の VM が使えるのは Windows のメモリの一部です（`%UserProfile%\.wslconfig` の `memory=` で決まります）。`QUANTEEZE_HOST_EXPERTS_GB` はその範囲に十分収まるよう明示してください。54 GB の VM で 30 GB を試したところ、それでも swap が 9 GB ほどまで増え、`QUANTEEZE_KEEP_STRAIN` の警告が出ました。
+- **複数 GPU のテスト**：1 つのプロセスの 4 つのスレッドで 4 ランクを動かす `test_parallel_split_glm5_next_matches_single_gpu[4]` が、WSL2 では 15 回に 1 回ほど止まって落ちました。複数の GPU での配信は GPU ごとに別のプロセスで動くため、影響しません。
+
+測定値は [Windows（WSL2）での実測例](#windowswsl2での実測例rtx-5060-ti-16-gbcuda-12) にあります。
+
 ---
 
 ## コマンドラインから直接指定して起動する例
@@ -418,6 +430,18 @@ Apple Silicon MacBook Pro（128 GB Unified Memory / M5 Max / 内蔵 SSD）で、
 - **VRAM に収まらないモデルでは `QUANTEEZE_QUANT_CACHE` 無しの `QUANTEEZE_BITS` を使わない**：ディスクキャッシュ未指定のまま均一再量子化するとホスト RAM キャッシュ（`HostCopy`）が使われず、ミスのたびに SSD から読み直して再量子化するため、元精度のまま（ホスト RAM キャッシュ併用）や `--experts-gguf` より遅くなります。`QUANTEEZE_BITS` は VRAM に収まる場合、または `QUANTEEZE_QUANT_CACHE` 併用時に使ってください。
 - **プリフィル用の VRAM 余裕と 1 ビット量子化の注意**：空き VRAM がほとんど残らない状態で `QUANTEEZE_LOAD_WHOLE=on` を強制するとプリフィル時に OOM になります。また `QUANTEEZE_BITS=1` は 16 GB VRAM に収まりますが（35B で 5.0 GB）、出力が大きく崩れるため通常は 2 ビット以上または `--experts-gguf` を推奨します。
 - **CUDA 13 と CPU オフロード**：`QUANTEEZE_NVRTC_PCH=on` は読み込み済みの `libnvrtc.so.12` / `libnvrtc.so.13` を自動検出します。`QUANTEEZE_CPU_EXPERTS=auto` は現在 1 トークンずつのデコードパスで動作します（マルチトークンの MTP 検証パスは GPU 側で実行されます）。
+
+### Windows（WSL2）での実測例（RTX 5060 Ti 16 GB・CUDA 12）
+
+WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 GB VRAM）**・**CUDA 12**（`mlx-cuda-12` 0.32.4、`temperature=0`、`max_tokens=320`、最初の回を除く、2026-12-03 計測）での実測例です。CUDA の版とホスト RAM の量が上のネイティブ Linux の表と違うため、そのまま比べることはできません。
+
+| モデルと設定 | 配置 | デコード速度 | 備考 |
+|---|---|---|---|
+| `Qwen3.8-Flash-Next`（4 ビット・エキスパート 67.9 GB、`MTP=auto`）＋ `QUANTEEZE_HOST_EXPERTS_GB=30` | 自動（各層 `42 / 512` 個を VRAM ＋ 30 GB をホスト RAM 保持） | **2.11 tok/s**（±0.09、n=8） | swap が約 9 GB まで増え、`QUANTEEZE_KEEP_STRAIN` の警告あり |
+| `mlx-community/clef-flash-4bit`（密な `qwen3_5`・4 ビット） | VRAM に全保持（GPU 7.8 GB） | **75.5 tok/s** | WSL2 で GPU の名前を取る直し（v0.9.0）で **+2.45 tok/s**（95% 区間 ±0.46、+3.4%） |
+| `mlx-community/clef-flash-8bit`（密な `qwen3_5`・8 ビット） | VRAM に全保持 | **44.2 tok/s** | 同じ直しで **+1.26 tok/s**（95% 区間 ±0.49、+2.9%） |
+
+直しの前後の値は、同じリクエストを組にして測ったもの（直しあり・元のまま・直しあり・元のまま）です。直しがないと、各サーバーの最初のリクエストも 10% ほど遅くなりました。`Qwen3.8-Flash-Next` では SSD とホストからの読み出しで速さが決まるため、直しによる差は見られませんでした（−0.01 ± 0.03 tok/s）。
 
 ---
 
@@ -582,6 +606,20 @@ uv run python bench/llamacpp/llama_bench.py --url 127.0.0.1:8765 --checkpoint <�
 # llama-batched-bench 互換（B = 1, 2, 4 同時実行）
 uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint <チェックポイント> --log serve.log -npp 128,512 -ntg 128 -npl 1,2,4
 ```
+
+---
+
+## バージョン履歴
+
+- **0.9.0**（2026-12-03）
+  - Windows の WSL2 に対応。WSL2 では GPU の名前を CUDA ドライバから取るようにし、CUDA 向けの既定値（`MLX_MAX_OPS_PER_BUFFER`、グラフのキャッシュ、PTX のキャッシュの置き場所）が効くようになりました。VRAM に収まる密な 4 ビットのモデルで、デコードが 3.4% 速くなります。`PATH` にない `nvidia-smi` を `/usr/lib/wsl/lib` から見つけるようにし、systemd のサービスとして起動しても GPU を数えられるようになりました。
+  - プリロードする `kamepoolalloc` を、Linux では initial-exec の TLS でビルドするようにしました。スレッドの TLS の準備がアロケータに戻ってきて再帰し、落ちる（SIGSEGV）問題を直しています。古いビルドは自動で作り直されます。
+  - Metal のルーターのカーネルを、複数トークンの投機デコードの検証パスにも広げました。
+  - `request_threads` の読み込み直しと、Web UI での表示を直しました。
+  - 貢献者ライセンス同意書（CLA）と貢献の手引きを加えました。
+- **0.8.1**（2026-11-27）：第三者のライセンス表記をそろえ、README の細部を直しました。
+- **0.8.0**（2026-11-27）：C++20 STM オンデマンドエンジン、リクエストスレッド、暗号化 APC、GPU での GGML パック、DFlash2。8 ビット KV キャッシュ。plain APC の復元。複数モデル対応の画像 MCP。CUDA での NVRTC プリコンパイル済みヘッダと raw-block の ggml カーネル。Metal の単一カーネルのルーターと `EVAL_LAYERS=auto`。llama.cpp 互換ベンチマーク。日英の README。
+- **0.1.x**（2026-11-15〜11-18）：最初の版。CUDA のオンデマンドのホスト RAM ステージング、CUDA の GGUF ストリーミングのカーネル、MXFP4、CPU へのエキスパートのオフロード、HPC / NUMA / 複数 GPU の自動設定。
 
 ---
 

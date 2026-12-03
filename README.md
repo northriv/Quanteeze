@@ -16,7 +16,7 @@
 
 Fast MLX inference server for large Mixture-of-Experts (MoE) and dense language / vision-language models on **Apple Silicon (Metal)** and **NVIDIA GPUs (CUDA)**. Quanteeze combines uniform low-bit expert quantization, automatic on-demand SSD and host-RAM streaming powered by the formally verified lock-free C++20 [`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm) STM engine and four-tier [`kamepoolalloc`](https://github.com/northriv/kamepoolalloc) pool allocator, bit-verified Metal/CUDA decode kernels, a built-in Browser UI, and native **OpenAI-compatible APIs (including Responses API for Codex CLI)** and **Anthropic Messages API (for Claude Code)** on a single port.
 
-[Quick Start (macOS)](#quick-start-macos) · [Connect Apps (Claude Code / Codex / KAME)](#7-connecting-claude-code-codex-cli-and-other-apps) · [Linux (NVIDIA GPU)](#quick-start-linux--nvidia-gpu) · [Real-World Benchmark](#real-world-benchmark---experts-gguf) · [Architecture & Features](#architecture--features) · [Supported Models](#supported-models) · [Environment Variables](#environment-variables) · [Citing](#citing) · [License](#license)
+[Quick Start (macOS)](#quick-start-macos) · [Connect Apps (Claude Code / Codex / KAME)](#7-connecting-claude-code-codex-cli-and-other-apps) · [Linux (NVIDIA GPU)](#quick-start-linux--nvidia-gpu) · [Windows (WSL2)](#windows-wsl2) · [Real-World Benchmark](#real-world-benchmark---experts-gguf) · [Architecture & Features](#architecture--features) · [Supported Models](#supported-models) · [Environment Variables](#environment-variables) · [Version History](#version-history) · [Citing](#citing) · [License](#license)
 
 ---
 
@@ -26,7 +26,7 @@ This walkthrough covers installation, exploring models from the Browser UI, and 
 
 ### 1. Prerequisites
 
-- **Apple Silicon Mac** (32–48 GB+ Unified Memory recommended for large MoE models; models larger than physical memory also run via uniform 2–3 bit quantization or automatic SSD streaming), or a **Linux machine with an NVIDIA GPU** (see [Quick Start (Linux / NVIDIA GPU)](#quick-start-linux--nvidia-gpu)).
+- **Apple Silicon Mac** (32–48 GB+ Unified Memory recommended for large MoE models; models larger than physical memory also run via uniform 2–3 bit quantization or automatic SSD streaming), or a **Linux machine with an NVIDIA GPU** (see [Quick Start (Linux / NVIDIA GPU)](#quick-start-linux--nvidia-gpu); Windows runs it under [WSL2](#windows-wsl2)).
 - **Free SSD space** for model checkpoints (tens to hundreds of GB depending on the model; fast external Thunderbolt / USB4 NVMe SSDs work well).
 - **[uv](https://docs.astral.sh/uv/)** (automatically provisions Python 3.12+ and pinned dependencies):
 
@@ -321,6 +321,18 @@ ssh -N -L 8765:127.0.0.1:8765 <linux-host>
 
 > **Note on Linux**: Thermal throttling (`QUANTEEZE_THROTTLE_AT`) is macOS-specific and inactive on Linux.
 
+### Windows (WSL2)
+
+On Windows, Quanteeze runs inside a WSL2 Linux distribution (tested on Ubuntu 24.04 with an RTX 5060 Ti 16 GB and CUDA 12). Follow the Linux steps above inside WSL, with these differences:
+
+- **Driver**: install only the NVIDIA driver for Windows; do not install a Linux NVIDIA driver inside WSL. WSL2 exposes the GPU through `/dev/dxg` (there is no `/proc/driver/nvidia`) and puts `nvidia-smi` in `/usr/lib/wsl/lib`. Quanteeze names the GPU through the CUDA driver and finds `nvidia-smi` there even when it is not on the `PATH` (for example under a systemd service), so its CUDA defaults and GPU count apply as on native Linux.
+- **CUDA headers**: if MLX stops at its first kernel compile with `Can not find locations of CUDA headers`, add the CUDA runtime headers to the virtualenv: `uv pip install nvidia-cuda-runtime-cu12` (12.9.79 tested).
+- **Files**: keep the checkout and models in the WSL file system (for example `~/models`). Windows drives under `/mnt/c` are reached through a slower file-sharing layer.
+- **Memory**: the WSL VM gets only part of Windows RAM (`memory=` in `%UserProfile%\.wslconfig` sets it). Set `QUANTEEZE_HOST_EXPERTS_GB` explicitly and well inside that share: 30 GB was tested on a 54 GB VM, where swap still grew to about 9 GB with `QUANTEEZE_KEEP_STRAIN` warnings.
+- **Multi-GPU tests**: `test_parallel_split_glm5_next_matches_single_gpu[4]`, which drives four ranks from four threads of one process, aborted about once in 15 runs on WSL2. Serving across several GPUs runs one process per GPU and is not affected.
+
+Measurements are in [Windows WSL2 Example](#windows-wsl2-example-rtx-5060-ti-16-gb-cuda-12).
+
 ---
 
 ## Command-Line Launch Examples
@@ -416,6 +428,18 @@ Measured on a Linux machine with an **RTX 5060 Ti (16 GB VRAM)**, **62 GB host R
 - **Use `QUANTEEZE_BITS` when the lowered model fits in VRAM, or with `QUANTEEZE_QUANT_CACHE`**: When experts still exceed VRAM and `QUANTEEZE_QUANT_CACHE` is unset, host-RAM caching (`HostCopy`) is skipped and every SSD miss is re-quantized on the fly — slower than serving original checkpoint precision (with host-RAM caching) or `--experts-gguf`.
 - **Keep VRAM headroom for prefills and avoid `QUANTEEZE_BITS=1` for general use**: Forcing `QUANTEEZE_LOAD_WHOLE=on` when weights fill nearly all VRAM causes prefill OOMs; `QUANTEEZE_BITS=1` fits in smaller VRAM (5.0 GB on 35B) but severely degrades output coherence (prefer 2-bit+ or `--experts-gguf`).
 - **CUDA 13 & CPU offload**: `QUANTEEZE_NVRTC_PCH=on` detects loaded `libnvrtc.so.12` / `libnvrtc.so.13` automatically. `QUANTEEZE_CPU_EXPERTS=auto` currently offloads 1-token decode misses (multi-token MTP verify passes run on GPU).
+
+### Windows WSL2 Example (RTX 5060 Ti 16 GB, CUDA 12)
+
+Measured under WSL2 (Ubuntu 24.04, **54 GB** given to the VM) with an **RTX 5060 Ti (16 GB VRAM)** and **CUDA 12** (`mlx-cuda-12` 0.32.4, `temperature=0`, `max_tokens=320`, first round excluded, 2026-12-03). The CUDA version and host-RAM share differ from the native Linux table above, so the two are not directly comparable.
+
+| Model & Setting | Placement | Decode Speed | Notes |
+|---|---|---|---|
+| `Qwen3.8-Flash-Next` (4-bit, 67.9 GB experts, `MTP=auto`) + `QUANTEEZE_HOST_EXPERTS_GB=30` | Auto (`42 / 512` experts/layer in VRAM + 30 GB in host RAM) | **2.11 tok/s** (±0.09, n=8) | Swap grew to ~9 GB with `QUANTEEZE_KEEP_STRAIN` warnings |
+| `mlx-community/clef-flash-4bit` (dense `qwen3_5`, 4-bit) | Whole in VRAM (7.8 GB GPU) | **75.5 tok/s** | Naming the GPU under WSL2 (v0.9.0) adds **+2.45 tok/s** (95% CI ±0.46, +3.4%) |
+| `mlx-community/clef-flash-8bit` (dense `qwen3_5`, 8-bit) | Whole in VRAM | **44.2 tok/s** | Same fix: **+1.26 tok/s** (95% CI ±0.49, +2.9%) |
+
+The before/after figures are paired runs (fixed, original, fixed, original) of the same requests. Without the fix the first request of each server was about 10% slower as well. On `Qwen3.8-Flash-Next` the fix made no measurable difference (−0.01 ± 0.03 tok/s), since SSD and host reads bound its speed.
 
 ---
 
@@ -579,6 +603,20 @@ uv run python bench/llamacpp/llama_bench.py --url 127.0.0.1:8765 --checkpoint <c
 # llama-batched-bench compatible (concurrent B = 1, 2, 4)
 uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint <checkpoint> --log serve.log -npp 128,512 -ntg 128 -npl 1,2,4
 ```
+
+---
+
+## Version History
+
+- **0.9.0** (2026-12-03)
+  - Windows WSL2 support. Under WSL2 the GPU is named through the CUDA driver, so the CUDA defaults (`MLX_MAX_OPS_PER_BUFFER`, graph cache, PTX cache directory) now apply: +3.4% decode on a dense 4-bit model held in VRAM. `nvidia-smi` is found in `/usr/lib/wsl/lib` when it is not on the `PATH`, so a server started as a systemd service counts its GPU.
+  - The preloaded `kamepoolalloc` is built with initial-exec TLS on Linux, fixing a crash (SIGSEGV) in which a thread's TLS setup called back into the allocator. Older builds are rebuilt automatically.
+  - Metal router kernels extended to multi-token speculative verify passes.
+  - `request_threads` reload handling and its Browser UI display fixed.
+  - Contributor license agreement and contributing guide added.
+- **0.8.1** (2026-11-27): third-party attributions completed and README details fixed.
+- **0.8.0** (2026-11-27): C++20 STM on-demand engine, request threads, encrypted APC, GPU GGML packing and DFlash2; 8-bit KV cache; plain APC restore; multi-model image MCP; NVRTC precompiled headers and raw-block ggml kernels on CUDA; single-kernel Metal router and `EVAL_LAYERS=auto`; llama.cpp-compatible benchmarks; bilingual READMEs.
+- **0.1.x** (2026-11-15 – 11-18): first versions; CUDA on-demand host-RAM staging, CUDA GGUF streaming kernels, MXFP4, CPU expert offload, and automatic HPC / NUMA / multi-GPU configuration.
 
 ---
 
