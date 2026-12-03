@@ -176,10 +176,37 @@ def state():
     }
 
 
+def build_flags(plat=None):
+    """Compiler flags (after the compiler, before the sources) building `libkamepoolalloc` for `plat`.
+
+    On Linux every thread-local of the library is initial-exec (`-ftls-model=initial-exec`): the
+    library is only ever `LD_PRELOAD`ed, so glibc places its TLS in the static block at startup.  With
+    the default global-dynamic model, a thread's first touch goes through `__tls_get_addr`, which may
+    grow the DTV with `realloc` -- the preloaded `realloc`, which touches its thread-locals again and
+    recurses until the stack overflows (seen on WSL2 CUDA driver threads, once enough libraries with TLS
+    are loaded).  The initial-exec model reads `%fs`-relative offsets and never calls `__tls_get_addr`.
+    """
+    plat = sys.platform if plat is None else plat
+    flags = [
+        '-std=c++17',
+        '-O3',
+        '-shared',
+        '-fPIC',
+        '-DKAMEPOOLALLOC_DYLIB',
+        '-fvisibility-inlines-hidden',
+        '-fno-semantic-interposition',
+        '-pthread',
+    ]
+    if plat.startswith('linux'):
+        flags.append('-ftls-model=initial-exec')
+    return flags
+
+
 def source_digest():
-    """12-hex-char SHA-256 digest of the bundled `kamepoolalloc` C++ sources and target ABI."""
+    """12-hex-char SHA-256 digest of the bundled `kamepoolalloc` C++ sources, build flags, and target ABI."""
     h = hashlib.sha256()
     h.update(f'{sys.platform}:{platform.machine()}\0'.encode('utf-8'))
+    h.update((' '.join(build_flags()) + '\0').encode('utf-8'))
     for name in SOURCES:
         h.update(name.encode('utf-8') + b'\0')
         h.update((VENDOR_DIR / name).read_bytes() + b'\0')
@@ -238,14 +265,7 @@ def ensure_library(cache_dir=None, notify=None):
     tmp = target.with_name(f'.{target.name}.tmp-{os.getpid()}-{threading.get_ident()}')
     cmd = [
         *cxx,
-        '-std=c++17',
-        '-O3',
-        '-shared',
-        '-fPIC',
-        '-DKAMEPOOLALLOC_DYLIB',
-        '-fvisibility-inlines-hidden',
-        '-fno-semantic-interposition',
-        '-pthread',
+        *build_flags(),
         f'-I{VENDOR_DIR}',
         str(VENDOR_DIR / 'allocator.cpp'),
         '-o',

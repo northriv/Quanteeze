@@ -14,15 +14,46 @@ if sys.platform == 'darwin':
         os.environ.setdefault(_name, _value)
 
 
-def _gpu_model(pattern='/proc/driver/nvidia/gpus/*/information'):
-    """The first NVIDIA GPU's model as the driver names it ('NVIDIA_A100-SXM4-40GB'), or None."""
+WSL_GPU = '/dev/dxg'            # WSL2's paravirtualized GPU device; there is no /proc/driver/nvidia under it
+_MODEL = []                     # the cached answer of _gpu_model() with its default arguments
+
+
+def _driver_gpu_model(lib='libcuda.so.1'):
+    """CUDA device 0's name from the CUDA driver (cuDeviceGetName) in the same form as _gpu_model's, or None.
+    Asks only the driver API (cuInit creates no context); CUDA_VISIBLE_DEVICES is read here as MLX would."""
+    import ctypes
+    try:
+        cuda = ctypes.CDLL(lib)
+        device, name = ctypes.c_int(), ctypes.create_string_buffer(256)
+        if cuda.cuInit(0) or cuda.cuDeviceGet(ctypes.byref(device), 0) or cuda.cuDeviceGetName(name, 256, device):
+            return None
+    except (OSError, AttributeError):
+        return None
+    words = name.value.decode(errors='replace').split()
+    return '_'.join(words) or None
+
+
+def _gpu_model(pattern='/proc/driver/nvidia/gpus/*/information', wsl=WSL_GPU):
+    """The first NVIDIA GPU's model as the driver names it ('NVIDIA_A100-SXM4-40GB'), or None.
+    Under WSL2 (`wsl` exists), where the driver's /proc files are absent, the CUDA driver names it."""
+    default = pattern == _gpu_model.__defaults__[0] and wsl == WSL_GPU
+    if default and _MODEL:
+        return _MODEL[0]
     import glob
+    found = None
     for info in sorted(glob.glob(pattern)):
         with open(info) as f:
             for line in f:
                 if line.startswith('Model:'):
-                    return '_'.join(line.split(':', 1)[1].split())
-    return None
+                    found = '_'.join(line.split(':', 1)[1].split())
+                    break
+        if found:
+            break
+    if found is None and wsl and os.path.exists(wsl):
+        found = _driver_gpu_model()
+    if default:
+        _MODEL.append(found)
+    return found
 
 
 if sys.platform != 'darwin' and _gpu_model():

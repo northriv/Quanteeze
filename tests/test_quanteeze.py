@@ -1156,6 +1156,7 @@ def test_apc_disk_block_shards_and_legacy_purge(tmp_path, monkeypatch):
 def test_kamepoolalloc_build_and_preload(tmp_path, monkeypatch):
     """`allocator` compiles bundled `kamepoolalloc` (`rss-zero-loss`), caches it, and intercepts `malloc` under preload."""
     import json
+    import shutil
     import subprocess
     import sys
     from quanteeze import allocator
@@ -1182,6 +1183,16 @@ def test_kamepoolalloc_build_and_preload(tmp_path, monkeypatch):
     lib2 = allocator.ensure_library(cache_dir=tmp_path, notify=cached_msgs.append)
     assert lib2 == lib1
     assert cached_msgs == []
+
+    # On Linux every thread-local is initial-exec: no global-dynamic / TLS-descriptor relocations, whose
+    # `__tls_get_addr` may `realloc` the DTV through the preloaded allocator itself and recurse.
+    readelf = shutil.which('readelf')
+    if sys.platform.startswith('linux') and readelf:
+        relocs = subprocess.run([readelf, '-rW', str(lib1)], capture_output=True, text=True, check=True).stdout
+        dynamic_tls = [line for line in relocs.splitlines() if 'DTPMOD' in line or 'TLSDESC' in line]
+        assert not dynamic_tls, 'global-dynamic TLS relocations in kamepoolalloc:\n' + '\n'.join(dynamic_tls[:5])
+    assert ('-ftls-model=initial-exec' in allocator.build_flags('linux')
+            and '-ftls-model=initial-exec' not in allocator.build_flags('darwin'))
 
     probe_code = """
 import ctypes, json, mlx.core as mx, numpy as np
@@ -1230,7 +1241,6 @@ print(json.dumps(info))
 
     # Verify full `serve.main()` automatic `os.execve` preload re-exec path (runs `--help` and exits 0)
     import os
-    import shutil
     fake_home = tmp_path / 'home'
     kpa_cache = fake_home / '.quanteeze' / 'kamepoolalloc'
     kpa_cache.mkdir(parents=True, exist_ok=True)
@@ -2812,6 +2822,9 @@ def test_gguf_experts_host_copy_and_mixed_precision_prefill(tmp_path, monkeypatc
         written = sw_bank.place_many([1, 5, 9], [20, 21, 22], upd_mx)
         mx.eval(written)
         del written, upd_mx
+        # CUDA gives replaced buffers back from the stream's completion callback, which may run after
+        # `mx.eval` returns (seen on WSL2); wait for it so only lasting growth is counted.
+        mx.synchronize()
         mem_after = mx.get_active_memory()
         assert mem_after <= mem_before + 3 * upd_np.nbytes
         expected_bank = bank_np.copy()

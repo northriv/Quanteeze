@@ -270,6 +270,20 @@ def test_parallel_gpus_with_free_parses_nvidia_smi(monkeypatch):
     ]
 
 
+def test_nvidia_smi_falls_back_to_wsl2_location_off_the_path(tmp_path, monkeypatch):
+    """Without nvidia-smi on the PATH (a systemd service under WSL2), `_nvidia_smi` runs WSL2's own one."""
+    import os
+
+    wsl = tmp_path / 'nvidia-smi'
+    monkeypatch.setattr(parallel.shutil, 'which', lambda name: None)
+    assert parallel._nvidia_smi(str(wsl)) == 'nvidia-smi'
+    wsl.write_text('#!/bin/sh\n')
+    os.chmod(wsl, 0o755)
+    assert parallel._nvidia_smi(str(wsl)) == str(wsl)
+    monkeypatch.setattr(parallel.shutil, 'which', lambda name: '/usr/bin/nvidia-smi')
+    assert parallel._nvidia_smi(str(wsl)) == '/usr/bin/nvidia-smi'
+
+
 # ---------------------------------------------------------------- 2. Bit-exact multi-rank glm5_next & deepseek_v41
 
 
@@ -656,3 +670,35 @@ def test_pcie_and_integrated_cuda_auto_selection(tmp_path, monkeypatch):
         monkeypatch.setattr(mx, 'default_device', lambda: mx.gpu)
         assert serve._hold_experts(str(tmp_path)) is None
         assert serve._hold_tables(nn.Module(), str(tmp_path)) is None
+
+
+def test_gpu_model_reads_proc_file_and_falls_back_to_cuda_driver_under_wsl2(tmp_path, monkeypatch):
+    """`_gpu_model` names the GPU from /proc/driver/nvidia where present; under WSL2 (`/dev/dxg`, no such files)
+    it asks the CUDA driver (cuDeviceGetName) for the same 'NVIDIA_GeForce_RTX_5060_Ti'-style name."""
+    import quanteeze
+
+    gpus = tmp_path / 'gpus' / '0000:01:00.0'
+    gpus.mkdir(parents=True)
+    (gpus / 'information').write_text('Model: \t NVIDIA A100-SXM4-40GB\nIRQ: 1\n')
+    pattern = str(tmp_path / 'gpus' / '*' / 'information')
+    dxg = tmp_path / 'dxg'
+    asked = []
+    monkeypatch.setattr(quanteeze, '_driver_gpu_model', lambda: asked.append(1) or 'NVIDIA_GeForce_RTX_5060_Ti')
+
+    assert quanteeze._gpu_model(pattern, wsl=str(dxg)) == 'NVIDIA_A100-SXM4-40GB'
+    missing = str(tmp_path / 'none' / '*' / 'information')
+    assert quanteeze._gpu_model(missing, wsl=str(dxg)) is None
+    assert not asked
+    dxg.write_text('')
+    assert quanteeze._gpu_model(pattern, wsl=str(dxg)) == 'NVIDIA_A100-SXM4-40GB'
+    assert not asked
+    assert quanteeze._gpu_model(missing, wsl=str(dxg)) == 'NVIDIA_GeForce_RTX_5060_Ti'
+    assert asked == [1]
+    assert quanteeze._gpu_model(missing, wsl=None) is None
+
+
+def test_driver_gpu_model_without_libcuda_is_none():
+    """No CUDA driver library: `_driver_gpu_model` answers None instead of raising."""
+    import quanteeze
+
+    assert quanteeze._driver_gpu_model('libcuda-not-here.so.0') is None

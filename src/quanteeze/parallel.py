@@ -40,6 +40,7 @@ import pickle
 import queue
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -166,11 +167,23 @@ def _host_id(name=None):
 
 # -- the launch ------------------------------------------------------------------------------------
 
+WSL_NVIDIA_SMI = '/usr/lib/wsl/lib/nvidia-smi'   # where WSL2 puts it, on the PATH of its own shells only
+
+
+def _nvidia_smi(wsl=WSL_NVIDIA_SMI):
+    """nvidia-smi as found on the PATH, else WSL2's (/usr/lib/wsl/lib, missing from the PATH of systemd
+    services and other environments WSL's init did not set up), else the bare name."""
+    found = shutil.which('nvidia-smi')
+    if found:
+        return found
+    return wsl if wsl and os.path.isfile(wsl) and os.access(wsl, os.X_OK) else 'nvidia-smi'
+
+
 def _gpus():
     """[(name, bytes)] of the GPUs this process may use: CUDA_VISIBLE_DEVICES's names where it is
     set, else nvidia-smi's UUIDs; none where nvidia-smi cannot say."""
     try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=index,uuid,memory.total', '--format=csv,noheader,nounits'],
+        out = subprocess.run([_nvidia_smi(), '--query-gpu=index,uuid,memory.total', '--format=csv,noheader,nounits'],
                              capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
         return []
@@ -191,7 +204,7 @@ def _gpus_with_free():
     """[(name, total_bytes, free_bytes)] for GPUs this process may use, or `[]` when unavailable."""
     try:
         out = subprocess.run(
-            ['nvidia-smi', '--query-gpu=index,uuid,memory.total,memory.free', '--format=csv,noheader,nounits'],
+            [_nvidia_smi(), '--query-gpu=index,uuid,memory.total,memory.free', '--format=csv,noheader,nounits'],
             capture_output=True, text=True, timeout=60,
         ).stdout
     except (OSError, subprocess.SubprocessError):

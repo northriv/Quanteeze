@@ -228,10 +228,13 @@ def test_pool_counts_and_determinism(monkeypatch):
         assert s['by_workers'] + s['by_caller'] == chunks and s['stolen'] >= 0
         assert 0 <= s['woke'] <= s['rung'] == 201 * 2 * 4
         assert s['wake_ns'] >= 0 and s['wake_ns_most'] * max(s['woke'], 1) >= s['wake_ns']
-        assert s['caller_ns'] > 0 and s['moved'] == 0
+        # Woken workers may take every chunk before the caller steps (seen on WSL2): the caller's time and
+        # CPUs are counted exactly when it computed a chunk.
+        assert (s['caller_ns'] > 0) == (s['by_caller'] > 0) and s['moved'] == 0
         if hasattr(ce.os, 'sched_getaffinity'):
             allowed = ce.os.sched_getaffinity(0)
-            assert s['caller_cpus'] and s['caller_cpus'] <= allowed and s['worker_cpus'] <= set(pool.cpus or allowed)
+            assert bool(s['caller_cpus']) == (s['by_caller'] > 0)
+            assert s['caller_cpus'] <= allowed and s['worker_cpus'] <= set(pool.cpus or allowed)
     finally:
         pool.close()
     assert pool.stats() is None and pool.busy() == 0
