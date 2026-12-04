@@ -372,7 +372,8 @@ _TABLE = [
     ('QUANTEEZE_EVAL_LAYERS', 'auto', 'speed', 'start',
      'Flash-Next\'s decode token handed to the GPU this many layers at a time, not one by one (mlx-vlm\'s): '
      'auto uses 4 on Apple Silicon (Metal) and 12 on CUDA to preserve CUDA graph batching (positive int overrides; '
-     '1: mlx-vlm\'s)'),
+     '1: mlx-vlm\'s).  DeepSeek V4.1 on Metal too: a pass of up to 8 tokens (a decode, an MTP verify pass) handed '
+     'to the GPU this many layers at a time as it is built, not whole at its end; auto 1 there'),
     ('QUANTEEZE_VERIFY_LEAD_LAYERS', 'auto', 'speed', 'start',
      'layers the host may build ahead of the GPU in a Flash-Next MTP verify pass: before building a layer, wait '
      'for the input to the layer this many steps behind so freed buffers do not pile up in the driver pool and '
@@ -396,6 +397,11 @@ _TABLE = [
      'directory where compiled C++20 nanobind extensions are cached (quanteeze.native_ext)'),
     # -- each request (quanteeze.loops, reask, dsml)
     ('QUANTEEZE_LOOPS', 'on', 'requests', 'start', 'stop a generation stuck in a repetition loop (off: disabled)'),
+    ('QUANTEEZE_RESPONSES_IN_PLACE', 'on', 'requests', 'request',
+     'keep /v1/responses prompt messages in client order: leave mid-conversation system/developer messages in '
+     'place as user messages (avoiding APC prefix invalidation) and merge tool-call items onto the immediately '
+     'preceding assistant turn (quanteeze.responses; off: stock mlx-vlm). Chat Completions and Anthropic '
+     'Messages are untouched'),
     ('QUANTEEZE_REASK', '2', 'requests', 'start',
      'times a broken DSML tool-call block is written again before the client sees it, at temperature 1.0 '
      '(quanteeze.reask: one that does not parse, names a tool or parameter not there, or repeats a call; off: never)'),

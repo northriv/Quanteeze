@@ -8,9 +8,13 @@
 //   whose compile follows on the same thread; MLX's own PTX kernels (which are cached on disk and can
 //   require >268 MB PCH heaps) compile unmodified.
 // - PCH files go to a per-process directory set once via qz_nvrtc_pch_dir (never cwd), skipped in forked
-//   children, skipped if NVRTC < 12.8 lacks nvrtcGetPCHCreateStatus, and capped at MOST_MADE files.
+//   children, skipped if NVRTC < 12.8 lacks nvrtcGetPCHCreateStatus, and capped at both MOST_MADE files and
+//   MOST_BYTES total bytes (counted by the active PCH heap size at creation via nvrtcGetPCHHeapSize) so a
+//   grown heap up to HEAP_MOST cannot widen total disk use (~2.1 GB cap).
 #include <dlfcn.h>
+#ifdef __linux__
 #include <link.h>
+#endif
 #include <unistd.h>
 
 #include <cstdint>
@@ -29,21 +33,25 @@ using Compile = Result (*)(Program, int, const char *const *);
 using Create = Result (*)(Program *, const char *, const char *, int, const char *const *, const char *const *);
 using Status = Result (*)(Program);                  // nvrtcGetPCHCreateStatus
 using Needed = Result (*)(Program, size_t *);        // nvrtcGetPCHHeapSizeRequired
+using Heap = Result (*)(size_t *);                   // nvrtcGetPCHHeapSize
 using Resize = Result (*)(size_t);                   // nvrtcSetPCHHeapSize
 constexpr Result INTERNAL_ERROR = 11;                // NVRTC_ERROR_INTERNAL_ERROR
 constexpr Result HEAP_EXHAUSTED = 14;                // NVRTC_ERROR_PCH_CREATE_HEAP_EXHAUSTED
 constexpr size_t HEAP_MOST = size_t(1) << 30;        // the PCH heap is never grown past this
 constexpr char CUSTOM[] = "custom_kernel_";
 constexpr uint64_t MOST_MADE = 8;
+constexpr uint64_t HEAP_KNOWN = 268435456;           // NVRTC's default heap where nvrtcGetPCHHeapSize is unavailable
+constexpr uint64_t MOST_BYTES = MOST_MADE * HEAP_KNOWN;   // ~2.1 GB cap across created PCH files
 constexpr size_t PATH_MOST = 4096;                   // a loaded library's path, with its end
 
 atomic<Compile> real_compile{nullptr};
 atomic<Create> real_create{nullptr};
 atomic<Status> real_status{nullptr};
 atomic<Needed> real_needed{nullptr};
+atomic<Heap> real_heap{nullptr};
 atomic<Resize> real_resize{nullptr};
 atomic<uint64_t> grown{0};
-atomic<uint64_t> compiles{0}, added{0}, made{0};
+atomic<uint64_t> compiles{0}, added{0}, made{0}, made_bytes{0};
 
 struct Place {
     std::string option;                              // "--pch-dir=<directory>"
@@ -53,10 +61,11 @@ atomic_shared_ptr<const Place> place;
 
 thread_local Program custom = nullptr;
 
+#ifdef __linux__
 constexpr char NVRTC[] = "libnvrtc.so";              // libnvrtc.so.12, libnvrtc.so.13, ...: whichever MLX was built for
 
 // dl_iterate_phdr callback: the first loaded object whose file is libnvrtc.so[.<version>] (not libnvrtc-builtins,
-// not this library), its path copied to the caller's buffer.
+// not this library), its path copied into the caller's fixed buffer without heap allocation.
 int find_nvrtc(struct dl_phdr_info *info, size_t, void *data) noexcept {
     const char *path = info->dlpi_name;
     if(!path || !*path)
@@ -80,6 +89,11 @@ void *loaded_nvrtc() noexcept {
         return nullptr;
     return dlopen(path, RTLD_NOW | RTLD_NOLOAD);
 }
+#else
+void *loaded_nvrtc() noexcept {
+    return nullptr;
+}
+#endif
 
 template<typename F>
 F own(atomic<F> &real, const char *name) noexcept {
@@ -103,6 +117,22 @@ bool asks_pch(int n, const char *const *options) noexcept {
                           std::strncmp(options[i], "--use-pch", 9) == 0))
             return true;
     return false;
+}
+
+// NVRTC's PCH heap now, in bytes (HEAP_KNOWN where it cannot be read).
+uint64_t heap_now() noexcept {
+    Heap get = own(real_heap, "nvrtcGetPCHHeapSize");
+    size_t bytes = 0;
+    return get && get(&bytes) == 0 && bytes > 0 ? uint64_t(bytes) : HEAP_KNOWN;
+}
+
+void grow(Program program) noexcept {
+    Needed needed = own(real_needed, "nvrtcGetPCHHeapSizeRequired");     // headers: grown to what it asks, for
+    Resize resize = own(real_resize, "nvrtcSetPCHHeapSize");             // the custom kernels compiled after
+    size_t bytes = 0;
+    if(needed && resize && needed(program, &bytes) == 0 && bytes > heap_now() && bytes <= HEAP_MOST &&
+       resize(bytes) == 0)
+        grown.fetch_add(1, std::memory_order_relaxed);
 }
 
 }  // namespace
@@ -133,7 +163,9 @@ extern "C" __attribute__((visibility("default"))) Result nvrtcCompileProgram(Pro
         return f(program, n, options);
     const local_shared_ptr<const Place> at(place);
     Status status = own(real_status, "nvrtcGetPCHCreateStatus");
-    if(!at || at->pid != getpid() || !status || made.load(std::memory_order_relaxed) >= MOST_MADE)
+    const uint64_t heap = heap_now();
+    if(!at || at->pid != getpid() || !status || made.load(std::memory_order_relaxed) >= MOST_MADE ||
+       made_bytes.load(std::memory_order_relaxed) + heap > MOST_BYTES)
         return f(program, n, options);
     std::vector<const char *> with;
     try {
@@ -148,16 +180,11 @@ extern "C" __attribute__((visibility("default"))) Result nvrtcCompileProgram(Pro
     added.fetch_add(1, std::memory_order_relaxed);
     const Result r = f(program, static_cast<int>(with.size()), with.data());
     const Result created = status(program);
-    if(created == 0)
+    if(created == 0) {
         made.fetch_add(1, std::memory_order_relaxed);
-    else if(created == HEAP_EXHAUSTED) {             // the heap NVRTC set aside was too small for this program's
-        Needed needed = own(real_needed, "nvrtcGetPCHHeapSizeRequired");     // headers: grown to what it asks, for
-        Resize resize = own(real_resize, "nvrtcSetPCHHeapSize");             // the custom kernels compiled after
-        size_t bytes = 0;
-        if(needed && resize && needed(program, &bytes) == 0 && bytes > 0 && bytes <= HEAP_MOST &&
-           resize(bytes) == 0)
-            grown.fetch_add(1, std::memory_order_relaxed);
-    }
+        made_bytes.fetch_add(heap, std::memory_order_relaxed);
+    } else if(created == HEAP_EXHAUSTED)             // the heap NVRTC set aside was too small for this program's
+        grow(program);
     return r;
 }
 
@@ -184,4 +211,16 @@ extern "C" __attribute__((visibility("default"))) void qz_nvrtc_pch_counts(uint6
 // How many times the PCH heap was grown to what a compile asked for.
 extern "C" __attribute__((visibility("default"))) uint64_t qz_nvrtc_pch_grown() noexcept {
     return grown.load(std::memory_order_relaxed);
+}
+
+// The PCH files made, counted at the heap each was made in (their bytes at most; MOST_BYTES bounds them).
+extern "C" __attribute__((visibility("default"))) uint64_t qz_nvrtc_pch_bytes() noexcept {
+    return made_bytes.load(std::memory_order_relaxed);
+}
+
+// PCH heap resizes, active PCH heap size in bytes, and bytes counted across created PCH files.
+extern "C" __attribute__((visibility("default"))) void qz_nvrtc_pch_heap(uint64_t *out) noexcept {
+    out[0] = grown.load(std::memory_order_relaxed);
+    out[1] = heap_now();
+    out[2] = made_bytes.load(std::memory_order_relaxed);
 }
