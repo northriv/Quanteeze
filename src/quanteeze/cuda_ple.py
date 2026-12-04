@@ -33,10 +33,12 @@ SAID = []
 PIN_SAID = []                   # what pinned() could not pin, said once each
 _DRIVER = []                    # [(libcuda, the device's primary context)] or [None]
 _INTEGRATED = []                # [bool] for CU_DEVICE_ATTRIBUTE_INTEGRATED on device 0
+_MANAGED = []                   # [bool | None] for CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS on device 0
 _PCI_BUS_ID = []                # [str | None] lowercase PCI BDF of CUDA device 0
 _EXITING = []
 
 _CU_DEVICE_ATTRIBUTE_INTEGRATED = 18
+_CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS = 89
 PORTABLE_DEVICEMAP = 0x01 | 0x02    # CU_MEMHOSTALLOC_PORTABLE | CU_MEMHOSTALLOC_DEVICEMAP
 Table = namedtuple('Table', 'starts pointers shards group_size strides')
 
@@ -244,6 +246,35 @@ def integrated():
         result = False
     _INTEGRATED.append(result)
     return result
+
+
+def concurrent_managed():
+    """Whether CUDA device 0 lets the host and the GPU touch managed memory at once
+    (CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS), or None where it cannot be asked (no CUDA driver, a Mac)."""
+    if _MANAGED:
+        return _MANAGED[0]
+    result = None
+    found = None if mx.metal.is_available() or not cuda_kernels.available() else _driver()
+    if found is not None:
+        cuda, _ = found
+        try:
+            device, val = ctypes.c_int(), ctypes.c_int()
+            if (hasattr(cuda, 'cuDeviceGetAttribute') and not cuda.cuDeviceGet(ctypes.byref(device), 0)
+                    and not cuda.cuDeviceGetAttribute(ctypes.byref(val), _CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS,
+                                                      device.value)):
+                result = bool(val.value)
+        except (AttributeError, OSError):
+            result = None
+    _MANAGED.append(result)
+    return result
+
+
+def no_managed_memory():
+    """Whether MLX keeps no managed memory on this CUDA GPU, one with memory of its own: WSL2's, which has no
+    concurrent managed access.  There MLX 0.32.4 makes what the CPU makes pinned host memory, and an array the GPU
+    made moves there for good once the host takes its data (array::data(): CudaAllocator::move_to_unified_memory),
+    its VRAM given back.  False on native Linux (concurrent managed access), an integrated GPU and a Mac."""
+    return concurrent_managed() is False and not integrated()
 
 
 def pci_bus_id():

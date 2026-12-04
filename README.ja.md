@@ -331,6 +331,7 @@ Windows では、WSL2 の Linux（Ubuntu 24.04、RTX 5060 Ti 16 GB・CUDA 12 で
 - **CUDA のヘッダ**：最初のカーネルのコンパイルで MLX が `Can not find locations of CUDA headers` と止まるときは、仮想環境に CUDA ランタイムのヘッダを入れてください：`uv pip install nvidia-cuda-runtime-cu12`（12.9.79 で確認）。
 - **ファイルの置き場所**：チェックアウトとモデルは WSL のファイルシステム（例：`~/models`）に置きます。`/mnt/c` の下の Windows のドライブは、遅いファイル共有の層を通して読まれます。
 - **メモリ**：WSL の VM が使えるのは Windows のメモリの一部です（`%UserProfile%\.wslconfig` の `memory=` で決まります）。`QUANTEEZE_HOST_EXPERTS_GB` はその範囲に十分収まるよう明示してください。54 GB の VM で 30 GB を試したところ、それでも swap が 9 GB ほどまで増え、`QUANTEEZE_KEEP_STRAIN` の警告が出ました。
+- **VRAM のエキスパート**：WSL2 の CUDA には同時の managed アクセスがないので、MLX は managed メモリを使いません。そのため、GPU が作った配列は、ホストがその番地を取った時点で、固定したホストのメモリへ移ったきりになります。C++ のオンデマンド配信エンジンは、WSL2 では VRAM に置くエキスパートを GPU の番地で登録します（`QUANTEEZE_DEMAND_STM_KEEP_VRAM=auto`）。これより前は、置いたエキスパートがすべてホスト RAM に移り、VRAM にはほとんど残らず、GPU は PCIe 越しに読んでいました。
 - **複数 GPU のテスト**：1 つのプロセスの 4 つのスレッドで 4 ランクを動かす `test_parallel_split_glm5_next_matches_single_gpu[4]` が、WSL2 では 15 回に 1 回ほど止まって落ちました。複数の GPU での配信は GPU ごとに別のプロセスで動くため、影響しません。
 
 測定値は [Windows（WSL2）での実測例](#windowswsl2での実測例rtx-5060-ti-16-gbcuda-12) にあります。
@@ -439,7 +440,7 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
 
 | モデルと設定 | 配置 | デコード速度 | 備考 |
 |---|---|---|---|
-| `Qwen3.8-Flash-Next`（4 ビット・エキスパート 67.9 GB、`MTP=auto`）＋ `QUANTEEZE_HOST_EXPERTS_GB=30` | 自動（各層 `42 / 512` 個を VRAM ＋ 30 GB をホスト RAM 保持） | **2.11 tok/s**（±0.09、n=8） | swap が約 9 GB まで増え、`QUANTEEZE_KEEP_STRAIN` の警告あり |
+| `Qwen3.8-Flash-Next`（4 ビット・エキスパート 67.9 GB、`MTP=auto`）＋ `QUANTEEZE_HOST_EXPERTS_GB=30` | 自動（各層 `42 / 512` 個を VRAM ＋ 30 GB をホスト RAM 保持） | **2.11 tok/s**（±0.09、n=8） | swap が約 9 GB まで増え、`QUANTEEZE_KEEP_STRAIN` の警告あり。`QUANTEEZE_DEMAND_STM_KEEP_VRAM` の前の測定で、「VRAM」に置いたエキスパートは実際にはホスト RAM にありました（その後は測っていません） |
 | `mlx-community/clef-flash-4bit`（密な `qwen3_5`・4 ビット） | VRAM に全保持（GPU 7.8 GB） | **75.5 tok/s** | WSL2 で GPU の名前を取る直し（v0.9.0）で **+2.45 tok/s**（95% 区間 ±0.46、+3.4%） |
 | `mlx-community/clef-flash-8bit`（密な `qwen3_5`・8 ビット） | VRAM に全保持 | **44.2 tok/s** | 同じ直しで **+1.26 tok/s**（95% 区間 ±0.49、+2.9%） |
 
@@ -535,6 +536,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_READ_HELP` | `on` | C++ リーダーで、256 KiB 以上の区間を 2 つ以上持つ読み込みを、空いているリーダースレッドと分け合って読む（長い区間から順に。`off`: 受け取ったスレッドだけで読む）。 |
 | `QUANTEEZE_READ_DIRECT` | `auto` | Linux で、ファイルキャッシュを通さない読み込みを `O_DIRECT` で行う（リーダースレッドごとに 4 MB のバッファ）。受け付けないファイルシステムでは、これまでどおりキャッシュ経由で読む（`auto`: ローカルのファイルシステムだけ。NFS・Lustre・SMB などでは使わない / `on`: すべて / `off`: 使わない）。 |
 | `QUANTEEZE_DEMAND_STM` | `auto` | 同梱 [`kamestm`](src/quanteeze/vendor/kamepoolalloc/README.md) ベースの C++20 STM 配置・パスリーストラッキング・ランダーエンジン（`auto`: macOS / CUDA の対応環境で有効化し非対応時は静かに Python へフォールバック / `on` / `shadow` / `off`）。 |
+| `QUANTEEZE_DEMAND_STM_KEEP_VRAM` | `auto` | MLX が managed メモリを使わない環境（WSL2：自分のメモリを持ち、同時の managed アクセスがない GPU）で、C++ エンジンがオンデマンドのエキスパートを GPU の番地で登録し、VRAM に残します（`auto`）。`off`：ホストの番地で登録します。その環境では各配列が固定したホストのメモリへ移り、GPU は PCIe 越しに読みます。ネイティブの Linux、統合 GPU、Mac では何も変わりません。 |
 | `QUANTEEZE_NATIVE` | `on` | C++20 nanobind ネイティブ拡張を自動コンパイル・読み込みする（`off` で純 Python フォールバック、キャッシュ先は `QUANTEEZE_CACHE_DIR` 既定 `~/.cache/quanteeze`）。 |
 
 ### メモリ・オフロード・ハードウェア保護

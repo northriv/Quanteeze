@@ -83,6 +83,34 @@ def attach_cuda(model):
     return True
 
 
+def keep_vram(model, cuda):
+    """QUANTEEZE_DEMAND_STM_KEEP_VRAM: whether `model` registers the on-demand experts' arrays by the GPU addresses
+    MLX holds them at (Model.set_banks_in_vram), asked only where MLX keeps no managed memory
+    (cuda_ple.no_managed_memory: WSL2) and CUDA's copies are attached (`cuda`): there array::data() would copy each
+    array to pinned host memory for good, its VRAM given back, and the GPU would read the experts over PCIe.  Said
+    once there, whichever way it goes.  Before the arrays are registered."""
+    from . import cuda_ple
+    if not cuda or not cuda_ple.no_managed_memory():
+        return False
+    if variables.off('QUANTEEZE_DEMAND_STM_KEEP_VRAM', variables.at_load()):
+        _warn_once('keep_vram', 'the C++ core registers the on-demand experts by their host addresses '
+                                '(QUANTEEZE_DEMAND_STM_KEEP_VRAM=off): MLX keeps no managed memory here (WSL2), so each '
+                                'moves to pinned host memory as it is registered, read by the GPU over PCIe')
+        return False
+    import mlx.core as mx
+    probe = mx.zeros((4096,), mx.uint8, stream=mx.cpu)       # (the CPU's: host memory, its address its data())
+    mx.eval(probe)
+    if model.set_banks_in_vram(probe):
+        _warn_once('keep_vram', 'the C++ core registers the on-demand experts where the GPU holds them '
+                                '(QUANTEEZE_DEMAND_STM_KEEP_VRAM): MLX keeps no managed memory here (WSL2), and their '
+                                'host addresses would move them to pinned host memory')
+        return True
+    _warn_once('keep_vram', 'MLX\'s CUDA buffers are not laid out as the C++ core reads them '
+                            '(QUANTEEZE_DEMAND_STM_KEEP_VRAM): the on-demand experts move to pinned host memory as they '
+                            'are registered (WSL2), read by the GPU over PCIe')
+    return False
+
+
 def attach_host(model, pinned=False):
     """Attach host staging allocator (kamepoolalloc if active, else aligned_alloc/free) + optional CUDA pin."""
     from . import allocator
@@ -176,6 +204,7 @@ class CoreDriver:
         self.started = False
         self.can_land = False
         self.why = None
+        self.in_vram = False                                   # keep_vram: the banks registered by GPU addresses
         self._quant_synced = set()
         self._tls = _DriverPass()
         self._epoch = 0
@@ -227,6 +256,7 @@ class CoreDriver:
         from .q2_experts import NAMES, PROJECTIONS, _SAFETENSORS
         d = self.demand
         cuda = attach_cuda(self.model)
+        self.in_vram = keep_vram(self.model, cuda)             # (WSL2: the banks left where the GPU made them)
         attach_host(self.model, pinned=cuda)
         native = getattr(d, '_native', None)
         if native is not None:

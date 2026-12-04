@@ -214,6 +214,16 @@ void host_doubles(const mx::array& a, std::vector<double>& out) {
 // Host allocator + optional CUDA driver pinning / async copy tables
 // ---------------------------------------------------------------------------
 
+// MLX 0.32.4's CUDA buffer (mlx/backend/cuda/allocator.h: CudaBuffer), read in place: where an array lies without
+// array::data(), which, where MLX keeps no managed memory (WSL2), copies the array to pinned host memory for good and
+// gives its VRAM back (CudaAllocator::move_to_unified_memory).  Its layout is checked once on an array the CPU made
+// (Model::set_banks_in_vram) before any address is read this way.
+struct MlxCudaBuffer {
+    void* data;
+    size_t size;
+    int device;   // -1: host or managed memory
+};
+
 struct CudaFns {
     uintptr_t ctx{0};
     int (*push_ctx)(uintptr_t){nullptr};
@@ -407,6 +417,7 @@ struct QuantSlot {
     size_t row_bytes[3]{0, 0, 0};
     int64_t num_slots[3]{0, 0, 0};
     uintptr_t base_ptr[3]{0, 0, 0};
+    bool on_device[3]{false, false, false};   // base_ptr a GPU address (banks_in_vram_): written by the driver alone
 };
 
 struct TensorSpec {
@@ -795,6 +806,30 @@ public:
         cuda_.stream_destroy = reinterpret_cast<int (*)(uintptr_t)>(stream_destroy);
     }
 
+    //! QUANTEEZE_DEMAND_STM_KEEP_VRAM (the Python asks only where MLX keeps no managed memory: WSL2): the banks
+    //! registered from here on by the addresses MLX's CUDA buffers hold (MlxCudaBuffer), where the GPU made them,
+    //! not by array::data(), which would move each to pinned host memory for good.  `probe`: an evaluated array the
+    //! CPU made, whose buffer must read as MlxCudaBuffer does -- host memory (device -1), its bytes, its data() --
+    //! else nothing changes.  Only with CUDA's copies attached (the lander writes such a bank by cuMemcpyAsync
+    //! alone).  Before register_quant.  Whether it is on.
+    bool set_banks_in_vram(mx::array probe) {
+        if (probe.status() == mx::array::Status::unscheduled) {
+            probe.eval();
+        }
+        probe.wait();
+        const auto* b = static_cast<const MlxCudaBuffer*>(probe.buffer().ptr());
+        const bool laid_out = b && b->device == -1 && b->size >= probe.nbytes()
+            && static_cast<const char*>(b->data) + probe.offset() == probe.data<char>();
+        std::lock_guard<std::mutex> lk(hw_mu_);
+        banks_in_vram_ = laid_out && cuda_.attached();
+        return banks_in_vram_;
+    }
+
+    bool banks_in_vram() const {
+        std::lock_guard<std::mutex> lk(hw_mu_);
+        return banks_in_vram_;
+    }
+
     void attach_host(
         uintptr_t alloc_fn, uintptr_t free_fn,
         uintptr_t reg_fn, uintptr_t unreg_fn, uintptr_t get_dev_fn) {
@@ -857,11 +892,19 @@ public:
                 int64_t rows = arrs[m]->shape(0);
                 qs.num_slots[m] = rows;
                 qs.row_bytes[m] = arrs[m]->nbytes() / static_cast<size_t>(rows);
-                qs.base_ptr[m] = reinterpret_cast<uintptr_t>(arrs[m]->data<void>());
+                if (banks_in_vram_) {             // where the GPU made it: data() would move it to the host
+                    const auto* b = static_cast<const MlxCudaBuffer*>(arrs[m]->buffer().ptr());
+                    qs.base_ptr[m] = reinterpret_cast<uintptr_t>(static_cast<const char*>(b->data) + arrs[m]->offset());
+                    qs.on_device[m] = true;
+                } else {
+                    qs.base_ptr[m] = reinterpret_cast<uintptr_t>(arrs[m]->data<void>());
+                    qs.on_device[m] = false;
+                }
             } else {
                 qs.num_slots[m] = 0;
                 qs.row_bytes[m] = 0;
                 qs.base_ptr[m] = 0;
+                qs.on_device[m] = false;
             }
         }
     }
@@ -1592,6 +1635,7 @@ private:
             for (int m = 0; m < 3; ++m) {
                 layer_quants_[k][q].arrays[m].reset();
                 layer_quants_[k][q].base_ptr[m] = 0;
+                layer_quants_[k][q].on_device[m] = false;
             }
         }
     }
@@ -1961,8 +2005,9 @@ private:
                     int m = seg_targets[b][i].second;
                     uintptr_t dst_base = gqs_copy[q].base_ptr[m];
                     size_t rb = gqs_copy[q].row_bytes[m];
-                    if (!dst_base || slot < 0 || slot >= gqs_copy[q].num_slots[m] || rb != seg_sizes[b][i]) {
-                        return false;
+                    if (!dst_base || gqs_copy[q].on_device[m] || slot < 0 || slot >= gqs_copy[q].num_slots[m]
+                        || rb != seg_sizes[b][i]) {
+                        return false;             // (a bank in VRAM is the driver's to write: no host memcpy)
                     }
                     uint8_t* dst = reinterpret_cast<uint8_t*>(dst_base) + static_cast<size_t>(slot) * rb;
                     std::memcpy(dst, base + seg_offsets[b][i], rb);
@@ -2281,6 +2326,7 @@ private:
     mutable std::mutex hw_mu_;
     mutable std::mutex sync_cu_mu_;
     uintptr_t sync_cuda_stream_{0};
+    bool banks_in_vram_{false};                   // set_banks_in_vram (under hw_mu_)
     CudaFns cuda_{};
     HostFns host_{};
     ReaderFns readers_{};
@@ -2403,6 +2449,8 @@ NB_MODULE(_stm_core, m) {
              nb::arg("ctx"), nb::arg("push_ctx"), nb::arg("pop_ctx"),
              nb::arg("stream_create"), nb::arg("memcpy_async"),
              nb::arg("stream_sync"), nb::arg("stream_destroy"))
+        .def("set_banks_in_vram", &Model::set_banks_in_vram, nb::arg("probe"))
+        .def("banks_in_vram", &Model::banks_in_vram)
         .def("attach_host", &Model::attach_host,
              nb::arg("alloc_fn"), nb::arg("free_fn"),
              nb::arg("reg_fn") = 0, nb::arg("unreg_fn") = 0, nb::arg("get_dev_fn") = 0)

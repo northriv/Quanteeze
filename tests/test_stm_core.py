@@ -126,6 +126,61 @@ def test_room_node_budget_and_drop_quant():
     assert m.room_free() == 100
 
 
+def test_no_managed_memory_is_a_gpu_of_its_own_without_concurrent_managed_access(monkeypatch):
+    """cuda_ple.no_managed_memory: WSL2's GPU (memory of its own, no concurrent managed access) alone -- not native
+    Linux's (concurrent managed access), an integrated GPU's, nor where the driver cannot be asked."""
+    from quanteeze import cuda_ple
+    for managed, integrated, want in ((False, False, True), (True, False, False), (None, False, False),
+                                      (False, True, False)):
+        monkeypatch.setattr(cuda_ple, '_MANAGED', [managed])
+        monkeypatch.setattr(cuda_ple, '_INTEGRATED', [integrated])
+        assert cuda_ple.no_managed_memory() is want, (managed, integrated)
+
+
+def test_keep_vram_asks_the_core_only_where_mlx_keeps_no_managed_memory(monkeypatch):
+    """stm_core.keep_vram: the core asked to register the banks by GPU addresses only with CUDA's copies attached
+    where MLX keeps no managed memory (WSL2), and not with QUANTEEZE_DEMAND_STM_KEEP_VRAM=off; what it answers
+    (its check of MLX's buffer) decides."""
+    from quanteeze import cuda_ple
+
+    class Core:
+        def __init__(self, answer):
+            self.answer, self.probes = answer, []
+
+        def set_banks_in_vram(self, probe):
+            self.probes.append(probe)
+            return self.answer
+
+    monkeypatch.setattr(stm_core, '_SAID', set())
+    monkeypatch.delenv('QUANTEEZE_DEMAND_STM_KEEP_VRAM', raising=False)
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: False)
+    core = Core(True)
+    assert stm_core.keep_vram(core, True) is False and not core.probes         # native Linux: as before
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: True)
+    assert stm_core.keep_vram(core, False) is False and not core.probes        # no CUDA copies attached
+    assert stm_core.keep_vram(core, True) is True and len(core.probes) == 1
+    probe = core.probes[0]
+    assert probe.dtype == mx.uint8 and probe.nbytes == 4096
+    assert stm_core.keep_vram(Core(False), True) is False                      # MLX's buffer not as read
+    monkeypatch.setenv('QUANTEEZE_DEMAND_STM_KEEP_VRAM', 'off')
+    core = Core(True)
+    assert stm_core.keep_vram(core, True) is False and not core.probes
+
+
+def test_banks_stay_registered_by_data_without_cuda():
+    """Model.set_banks_in_vram: off where CUDA's copies are not attached (and MLX's buffer is not CUDA's), the banks
+    then registered by array::data() as before."""
+    ext = _require_stm()
+    m = ext.Model(1)
+    probe = mx.zeros((4096,), mx.uint8, stream=mx.cpu)
+    mx.eval(probe)
+    assert m.set_banks_in_vram(probe) is False and m.banks_in_vram() is False
+    w = mx.ones((2, 4), dtype=mx.float32)
+    mx.eval(w)
+    m.register_quant(0, 0, w, None, None, 0, 0, 'raw', (-1, -1, -1))
+    assert m.arrays_of(0)[0] is not None
+
+
 @pytest.mark.skipif(native_reads.libs() is None, reason='no C++17 compiler here')
 def test_lander_reads_via_c_readers_and_waits_for_pass_lease(tmp_path):
     ext = _require_stm()

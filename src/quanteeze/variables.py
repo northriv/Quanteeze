@@ -261,6 +261,12 @@ _TABLE = [
      'C++20 KAME STM placement, pass-lease, and lander engine for on-demand expert serving (auto: serve in C++ '
      'wherever supported on macOS and CUDA, falling back quietly to Python otherwise; on: same, warning if C++ '
      'cannot serve; shadow: mirror and verify placements after passes; off: Python only)'),
+    ('QUANTEEZE_DEMAND_STM_KEEP_VRAM', 'auto', 'experts', 'load',
+     'where MLX keeps no managed memory (WSL2: a GPU with memory of its own and no concurrent managed access), the '
+     'C++ core (QUANTEEZE_DEMAND_STM) registers the on-demand experts\' arrays by the GPU addresses MLX holds them '
+     'at, so they stay in VRAM (auto); off: by their host addresses (array::data()), which there copies each array '
+     'to pinned host memory for good, its VRAM given back, and the GPU reads the experts over PCIe.  Elsewhere '
+     '(native Linux, integrated GPUs, a Mac) nothing changes'),
     # -- over several GPUs (quanteeze.parallel)
     ('QUANTEEZE_PARALLEL', 'auto', 'parallel', 'start',
      'one model over several GPUs, a process each: layers, each GPU a run of its decoder layers; off, one GPU '

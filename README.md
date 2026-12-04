@@ -331,6 +331,7 @@ On Windows, Quanteeze runs inside a WSL2 Linux distribution (tested on Ubuntu 24
 - **CUDA headers**: if MLX stops at its first kernel compile with `Can not find locations of CUDA headers`, add the CUDA runtime headers to the virtualenv: `uv pip install nvidia-cuda-runtime-cu12` (12.9.79 tested).
 - **Files**: keep the checkout and models in the WSL file system (for example `~/models`). Windows drives under `/mnt/c` are reached through a slower file-sharing layer.
 - **Memory**: the WSL VM gets only part of Windows RAM (`memory=` in `%UserProfile%\.wslconfig` sets it). Set `QUANTEEZE_HOST_EXPERTS_GB` explicitly and well inside that share: 30 GB was tested on a 54 GB VM, where swap still grew to about 9 GB with `QUANTEEZE_KEEP_STRAIN` warnings.
+- **Experts in VRAM**: WSL2's CUDA has no concurrent managed access, so MLX keeps no managed memory there, and an array the GPU made moves to pinned host memory for good once the host takes its address. The C++ on-demand engine therefore registers the experts it keeps in VRAM by their GPU addresses on WSL2 (`QUANTEEZE_DEMAND_STM_KEEP_VRAM=auto`). Before this, every expert it kept ended up in host RAM, nearly nothing in VRAM, and the GPU read them over PCIe.
 - **Multi-GPU tests**: `test_parallel_split_glm5_next_matches_single_gpu[4]`, which drives four ranks from four threads of one process, aborted about once in 15 runs on WSL2. Serving across several GPUs runs one process per GPU and is not affected.
 
 Measurements are in [Windows WSL2 Example](#windows-wsl2-example-rtx-5060-ti-16-gb-cuda-12).
@@ -437,7 +438,7 @@ Measured under WSL2 (Ubuntu 24.04, **54 GB** given to the VM) with an **RTX 5060
 
 | Model & Setting | Placement | Decode Speed | Notes |
 |---|---|---|---|
-| `Qwen3.8-Flash-Next` (4-bit, 67.9 GB experts, `MTP=auto`) + `QUANTEEZE_HOST_EXPERTS_GB=30` | Auto (`42 / 512` experts/layer in VRAM + 30 GB in host RAM) | **2.11 tok/s** (±0.09, n=8) | Swap grew to ~9 GB with `QUANTEEZE_KEEP_STRAIN` warnings |
+| `Qwen3.8-Flash-Next` (4-bit, 67.9 GB experts, `MTP=auto`) + `QUANTEEZE_HOST_EXPERTS_GB=30` | Auto (`42 / 512` experts/layer in VRAM + 30 GB in host RAM) | **2.11 tok/s** (±0.09, n=8) | Swap grew to ~9 GB with `QUANTEEZE_KEEP_STRAIN` warnings. Measured before `QUANTEEZE_DEMAND_STM_KEEP_VRAM`: the experts kept "in VRAM" were in host RAM (not measured since) |
 | `mlx-community/clef-flash-4bit` (dense `qwen3_5`, 4-bit) | Whole in VRAM (7.8 GB GPU) | **75.5 tok/s** | Naming the GPU under WSL2 (v0.9.0) adds **+2.45 tok/s** (95% CI ±0.46, +3.4%) |
 | `mlx-community/clef-flash-8bit` (dense `qwen3_5`, 8-bit) | Whole in VRAM | **44.2 tok/s** | Same fix: **+1.26 tok/s** (95% CI ±0.49, +2.9%) |
 
@@ -532,6 +533,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_READ_HELP` | `on` | With the C++ readers, a read of two or more segments of 256 KiB or more is shared with idle reader threads, the longest segments first (`off`: read by the thread that took it). |
 | `QUANTEEZE_READ_DIRECT` | `auto` | On Linux, reads past the file cache go by `O_DIRECT` through a 4 MB buffer per reader thread; a filesystem that refuses it is read the cached way as before (`auto`: local filesystems only, not NFS/Lustre/SMB; `on`: every file; `off`: none). |
 | `QUANTEEZE_DEMAND_STM` | `auto` | Bundled [`kamestm`](src/quanteeze/vendor/kamepoolalloc/README.md) C++20 STM placement, pass-lease, and lander engine (`auto` / `on` / `shadow` / `off`). |
+| `QUANTEEZE_DEMAND_STM_KEEP_VRAM` | `auto` | Where MLX keeps no managed memory (WSL2: a GPU with memory of its own and no concurrent managed access), the C++ engine registers the on-demand experts by their GPU addresses, so they stay in VRAM (`auto`). `off`: by their host addresses, which there moves each to pinned host memory, read by the GPU over PCIe. Native Linux, integrated GPUs and Macs are unaffected. |
 | `QUANTEEZE_NATIVE` | `on` | Auto-compile and load C++20 nanobind extensions (`off` for pure Python fallbacks; cached in `QUANTEEZE_CACHE_DIR`, default `~/.cache/quanteeze`). |
 
 ### Memory, Offloading & Hardware Guards
