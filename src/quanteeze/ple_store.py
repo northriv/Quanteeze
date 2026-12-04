@@ -9,7 +9,10 @@ nvfp4, and only shards named `ngram_embedding.shards.<n>`: the 8-bit build, whic
 `shard_<n>`, could not be served.  Here, for any layout (as many
 models as can be):
 
-- prepare(source, target, rows=False): the view.  The table's shards are found by either name;
+- prepare(source, target, rows=False): the view.  The table's shards are found by any name:
+  mlx-vlm's `shards.<n>`, Qwen's `shard_<n>`, or mlx-lm's `<n>` (Qwen4-35B-A3B's mlx-community
+  builds: a table a head, of rows as many as the head's hash takes, the padding mlx-vlm counts
+  left out -- the manifest counts it, and no lookup reaches it);
   each tensor's dtype and shape come from the safetensors headers, its quantization from the
   config (bits, group size, mode: affine, mxfp4/mxfp8, nvfp4; or none, the table in bf16, f16
   or f32); every other file is hard-linked or copied, and the config points the model to the
@@ -40,7 +43,7 @@ import mlx.core as mx
 import numpy as np
 
 FORMAT = 'quanteeze_ple_v1'
-SHARD = re.compile(r'^(?P<table>.+\.ple\.ple_embedding\.ngram_embedding)\.shards?[._](?P<n>\d+)'
+SHARD = re.compile(r'^(?P<table>.+\.ple\.ple_embedding\.ngram_embedding)\.(?:shards?[._])?(?P<n>\d+)'
                    r'\.(?P<part>weight|scales|biases)$')
 PARTS = ('weight', 'scales', 'biases')
 DTYPES = {'U32': np.dtype('<u4'), 'U16': np.dtype('<u2'), 'BF16': np.dtype('<u2'), 'F16': np.dtype('<f2'),
@@ -61,7 +64,7 @@ def _quantization(config, table, n):
     """The table's quantization from the config: a shard's own entry under either name, else the
     model's; None when the config quantizes nothing."""
     q = config.get('quantization_config') or config.get('quantization') or {}
-    for key in (f'{table}.shards.{n}', f'{table}.shard_{n}'):
+    for key in (f'{table}.shards.{n}', f'{table}.shard_{n}', f'{table}.{n}'):
         own = q.get(key) or q.get(key.replace('language_model.model.', 'language_model.'))
         if isinstance(own, dict):
             q = own
@@ -113,11 +116,13 @@ def manifest(source, root_for):
         start += count
     cols = tensors[0][2]
     width = cols * 32 // quantization['bits'] if quantization else cols
+    divisor = int((config.get('text_config') or config).get('make_ngram_vocab_size_divisible_by') or 1)
+    rows = -(-start // divisor) * divisor   # rows mlx-vlm takes the table to have (including head padding)
     if quantization and (tensors[0][1] != 'U32' or width % quantization['group_size']
                          or any(c != width // quantization['group_size'] for _, _, c in tensors[1:])):
         raise ValueError(f'{table}: arrays {tensors} do not fit {quantization}')
     return {'format': FORMAT, 'table': table, 'source_root': os.path.relpath(source, Path(root_for).resolve()),
-            'layout': 'safetensors_ranges', 'row_width': width, 'row_count': start, 'quantization': quantization,
+            'layout': 'safetensors_ranges', 'row_width': width, 'row_count': rows, 'quantization': quantization,
             'tensors': [list(t) for t in tensors], 'cache_rows': 0, 'shards': out}
 
 

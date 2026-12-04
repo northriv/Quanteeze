@@ -185,11 +185,25 @@ def nvrtc_pch_heap():
 if sys.platform != 'darwin' and _gpu_model():
     _nvrtc_pch()
 
+# The model type whose prompt (its messages' format: where a picture goes) each of MODELS' is (_prompt_formats).
+PROMPT_AS = {'qwen4_moe': 'qwen4_exp'}
+
+
+def _prompt_formats(prompt_utils):
+    """MODELS' model types given the message format of the model each is served as (PROMPT_AS), where mlx-vlm has
+    none of its own: a type its table lacks is taken as text alone, its pictures dropped from the prompt."""
+    table = prompt_utils.MODEL_CONFIG
+    for own, served_as in PROMPT_AS.items():
+        if own not in table and served_as in table:
+            table[own] = table[served_as]
+
+
 # mlx-vlm's modules quanteeze patches as they are imported, before any model is built or loaded.
 PATCHES = {
     'mlx_vlm.utils': lambda m: importlib.import_module('quanteeze.checkpoints').install(m),
     'mlx_vlm.models.qwen4_exp.ple_storage':
         lambda m: importlib.import_module('quanteeze.ple_store').install(m.QuantizedMMapNGramEmbedding),
+    'mlx_vlm.prompt_utils': lambda m: _prompt_formats(m),
 }
 
 
@@ -228,7 +242,8 @@ if not any(isinstance(f, _Patcher) for f in sys.meta_path):
 
 # Model packages mlx-vlm does not have (quanteeze.vlm_models), under the names mlx-vlm's load imports by model_type.
 MODELS = {
-    'mlx_vlm.models.ergo': 'quanteeze.vlm_models.ergo',     # Amazon Ergo
+    'mlx_vlm.models.ergo': 'quanteeze.vlm_models.ergo',          # Amazon Ergo
+    'mlx_vlm.models.qwen4_moe': 'quanteeze.vlm_models.qwen4_moe',  # Qwen4 MoE (Qwen4-35B-A3B): Qwen4-Exp's model
 }
 
 

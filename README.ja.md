@@ -496,6 +496,7 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
 `mlx-vlm` で読み込める Dense / MoE モデル全般に対応しており、以下のモデルファミリーには専用の推論・カーネル最適化を備えています。
 
 - **Qwen3.8 Flash-Next**（`qwen4_exp`）
+- **Qwen4 MoE**（`qwen4_moe`、例: Qwen4-35B-A3B — Qwen BF16・`mlx-vlm`・`mlx-lm` 形式のチェックポイント、`ple_store` SSD ビュー、画像付きプロンプトに対応）
 - **Qwen3.5 / Qwen3.6 MoE**（`qwen3_5_moe`）、**Qwen3-Next**（`qwen3_next`）
 - **DeepSeek V4.1**（`deepseek_v41` — FP4 エキスパート、FP8 射影、Engram テーブル、DSpark MTP）および **DeepSeek V4**（`deepseek_v4`）
 - **GLM-5.3**（`glm5_next`）

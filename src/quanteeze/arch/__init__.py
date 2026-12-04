@@ -47,6 +47,16 @@ def register(arch):
 
 
 register(Arch('qwen4_exp', 'quanteeze.arch.qwen4_exp', {'high': 'xhigh', 'minimal': 'low'}))
+# Qwen4-35B-A3B: Flash-Next's model under Qwen4's type (quanteeze.vlm_models.qwen4_moe), its hooks Flash-Next's;
+# its chat template takes xhigh, high (its default), low and off
+register(Arch('qwen4_moe', 'quanteeze.arch.qwen4_exp', {'medium': 'high', 'minimal': 'low'}))
+FLASH_NEXT = ('qwen4_exp', 'qwen4_moe')
+
+
+def flash_next(model_type):
+    """Whether a model of `model_type` is mlx-vlm's Qwen4-Exp (Qwen3.8 Flash-Next, Qwen4-35B-A3B): its hyper-connections,
+    QSA cache and kernels, its layer split."""
+    return model_type in FLASH_NEXT
 register(Arch('qwen3_5_moe', 'quanteeze.arch.qwen3_5_moe'))
 register(Arch('qwen3_next', 'quanteeze.arch.qwen3_next'))
 register(Arch('deepseek_v4', 'quanteeze.arch.deepseek_v4'))

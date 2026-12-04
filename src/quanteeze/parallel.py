@@ -842,7 +842,7 @@ def _deepseek_v41(model, holder, layers, cut, own, ends):
     holder.layers = layers
 
 
-_ADAPTERS = {'qwen4_exp': _qwen4_exp, 'glm5_next': _glm5_next, 'deepseek_v41': _deepseek_v41}
+_ADAPTERS = {'qwen4_exp': _qwen4_exp, 'qwen4_moe': _qwen4_exp, 'glm5_next': _glm5_next, 'deepseek_v41': _deepseek_v41}
 
 
 def _passes_forgetting(lm):

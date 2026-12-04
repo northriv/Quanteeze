@@ -318,7 +318,7 @@ def model_info(path):
     except (OSError, ValueError):
         info['converted_from'] = None
     kind_kv = whole.get('model_type') or text.get('model_type')
-    info['kv_bits'] = 'flash' if kind_kv == 'qwen4_exp' else 'plain' if kind_kv in KV_PLAIN else False
+    info['kv_bits'] = 'flash' if arch.flash_next(kind_kv) else 'plain' if kind_kv in KV_PLAIN else False
     try:
         info['ple'] = ple_info(path)
     except (ValueError, OSError, KeyError) as e:

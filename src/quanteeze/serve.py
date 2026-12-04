@@ -341,10 +341,10 @@ def _load_serving(*args, **kwargs):
     if known:
         blocks = known.install(model)
         print(f'quanteeze: hooks on {len(blocks)} MoE blocks ({kind})', file=sys.stderr, flush=True)
-        if kind == 'qwen4_exp' and hyper.ON[0] and hyper.install():
+        if arch.flash_next(kind) and hyper.ON[0] and hyper.install():
             print('quanteeze: Flash-Next\'s hyper-connections a decode token in fewer kernels (quanteeze.hyper), '
                   'each shape checked bit for bit first', file=sys.stderr, flush=True)
-        if kind == 'qwen4_exp' and kv_bits.install(arch.language_model(model)):
+        if arch.flash_next(kind) and kv_bits.install(arch.language_model(model)):
             print(f'quanteeze: the full attention layers\' keys and values kept at {kv_bits.BITS} bits, a scale '
                   f'and a bias a group of {kv_bits.GROUP} (QUANTEEZE_KV_BITS: quanteeze.kv_bits)',
                   file=sys.stderr, flush=True)
@@ -362,7 +362,7 @@ def _load_serving(*args, **kwargs):
                   '(quanteeze.glm_indexer), each path checked bit for bit first', file=sys.stderr, flush=True)
     else:
         print(f'quanteeze: serving dense / standard model {kind!r}', file=sys.stderr, flush=True)
-    if kind != 'qwen4_exp' and kv_bits.install_plain(arch.language_model(model)):
+    if not arch.flash_next(kind) and kv_bits.install_plain(arch.language_model(model)):
         print(f'quanteeze: the full attention layers\' keys and values kept at {kv_bits.BITS} bits, a scale and a '
               f'bias a group of {kv_bits.GROUP}, in mlx-vlm\'s own 8-bit caches (QUANTEEZE_KV_BITS: '
               f'quanteeze.kv_bits.install_plain)', file=sys.stderr, flush=True)

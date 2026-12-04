@@ -493,6 +493,7 @@ The before/after figures are paired runs (fixed, original, fixed, original) of t
 Supports general Dense and `SwitchGLU`-style MoE models loadable by `mlx-vlm`, with dedicated architecture and kernel hooks for:
 
 - **Qwen3.8 Flash-Next** (`qwen4_exp`)
+- **Qwen4 MoE** (`qwen4_moe`, e.g. Qwen4-35B-A3B — Qwen BF16, `mlx-vlm`, and `mlx-lm` checkpoints, `ple_store` SSD views, multimodal prompts)
 - **Qwen3.5 / Qwen3.6 MoE** (`qwen3_5_moe`), **Qwen3-Next** (`qwen3_next`)
 - **DeepSeek V4.1** (`deepseek_v41` — FP4 experts, FP8 projections, Engram tables, DSpark MTP) and **DeepSeek V4** (`deepseek_v4`)
 - **GLM-5.3** (`glm5_next`)
