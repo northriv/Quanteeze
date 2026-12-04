@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-PolyForm-Shield-1.0.0
 // Lock-free, zero-GIL C++ pread worker pool for Quanteeze Demand SSD streaming.
 // Uses KAME atomic<T>, atomic_bounded_ring, and XWaitCell without mutexes, condvars, or raw new/delete.
+//
+// A read of two segments of HELP_MIN or more is read by its taker and idle workers together (qz_rd_help, on by
+// default): its segments are claimed one at a time, the longest first (Ticket::claim, a fetch_add); the taker offers
+// the ticket on help_ring to as many idle workers as it has such segments less one (each offer holds a reference of
+// the ticket's); every reader counts off each segment it finishes (Ticket::left) and the one that counts off the last
+// settles the ticket.  The first segment to fail keeps its errno and file; the rest are only counted off.  Nothing is
+// allocated per read: help_ring is part of the pool, made once with it.
+//
+// On Linux a read past the file cache (`cache` 0) of a file allowed it (qz_rd_file_direct) goes by O_DIRECT: the
+// segment's aligned blocks read into the worker's bounce buffer (BOUNCE bytes, made once, the first time that worker
+// reads so), its bytes copied out.  A file whose filesystem refuses O_DIRECT (EINVAL at open or read) is read as
+// before from then on: through the cache with its pages dropped after (POSIX_FADV_DONTNEED).  The Mac's F_NOCACHE
+// reads are unchanged.
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -10,6 +23,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <climits>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -32,6 +47,11 @@ constexpr unsigned RING_CAP = TICKET_CAP * 2;
 constexpr int MAX_FILES = 4096;
 constexpr int64_t CHUNK = int64_t(1) << 30;
 constexpr unsigned NAP_US = 200000;
+constexpr int64_t HELP_MIN = int64_t(256) << 10;   // a segment this long or longer is worth a helper's taking
+constexpr unsigned HELP_RING = 1024;                // reads offered for help and not yet taken (each a reference)
+constexpr int64_t BOUNCE = int64_t(4) << 20;        // a worker's O_DIRECT bounce buffer
+constexpr int64_t ALIGN = 4096;                     // O_DIRECT's offsets, lengths and buffer aligned to this
+constexpr int CACHED = INT_MIN;                     // read_direct's: not read by O_DIRECT, read it the cached way
 
 inline int64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -58,6 +78,11 @@ struct Ticket {
     int64_t taken_ns = 0;
     int64_t done_ns = 0;
     Segment seg[MAX_SEGMENTS];
+    int order[MAX_SEGMENTS];         // the segments in the order they are claimed: the longest first
+    int big = 0;                     // segments of HELP_MIN bytes or more
+    atomic<int> claim{0};            // the next of `order` to read (its taker's and its helpers' fetch_add)
+    atomic<int> left{0};             // segments not finished: the reader that counts it to 0 settles the ticket
+    atomic<int> failing{0};          // a segment failed: its reader (the first, by compare-and-set) wrote error
     XWaitCell cell;
 
     uint32_t gen() const noexcept {
@@ -131,6 +156,23 @@ struct FileSlot {
     std::string path;
     atomic<int> fd_cached{-1};
     atomic<int> fd_nocache{-1};
+    atomic<int> direct_ok{0};        // O_DIRECT allowed for it (qz_rd_file_direct)
+    atomic<int> fd_direct{-1};       // its O_DIRECT descriptor, -1 not yet opened, -2 refused by its filesystem
+    atomic<int> fd_refused{-1};      // an O_DIRECT descriptor its filesystem refused a read of (closed at shutdown:
+                                     // another worker may be reading with it until then)
+};
+
+// A worker's O_DIRECT bounce buffer: BOUNCE bytes aligned to ALIGN, made the first time the worker reads by O_DIRECT.
+struct Bounce {
+    std::vector<uint8_t> bytes;
+
+    uint8_t* get() {
+        if (bytes.empty()) {
+            bytes.resize(static_cast<size_t>(BOUNCE + ALIGN));
+        }
+        const uintptr_t at = reinterpret_cast<uintptr_t>(bytes.data());
+        return bytes.data() + ((ALIGN - static_cast<int64_t>(at % ALIGN)) % ALIGN);
+    }
 };
 
 struct Readers {
@@ -154,6 +196,13 @@ struct Readers {
     atomic<int64_t> bytes_read{0};
     atomic<int64_t> refused{0};
     atomic<int64_t> queued_count{0};
+    atomic_bounded_ring<WorkItem, HELP_RING> help_ring;   // reads offered for help (offer_help), each a reference
+    atomic<int> help_on{1};                                // qz_rd_help
+    atomic<int> idle{0};                                   // workers asleep in worker_loop: the helpers there are now
+    atomic<int> workers{0};                                // the pool's threads (set before any starts)
+    atomic<int64_t> helped{0};                             // segments read by helpers
+    atomic<int64_t> direct{0};                             // segments read by O_DIRECT
+    atomic<int64_t> direct_off{0};                         // files whose filesystem refused O_DIRECT
     std::vector<std::thread> threads;
 
     Readers() {
@@ -268,7 +317,10 @@ struct Readers {
         return nfd;
     }
 
-    void run_item(const WorkItem& item) noexcept {
+    // A read taken from the queue (the worker's reference): offered to idle workers where it has big segments
+    // enough (offer_help), then its segments claimed and read until none is left (read_segments), as each helper
+    // does; the worker's reference let go after.
+    void run_item(const WorkItem& item, Bounce& bounce) noexcept {
         Ticket* t = ticket_at(item.index);
         if (!t || !t->take(item.gen)) {
             return;
@@ -276,84 +328,227 @@ struct Readers {
         queued_count.fetch_sub(1, std::memory_order_relaxed);
         t->taken_ns = now_ns();
         t->state.store(TAKEN, std::memory_order_release);
-        int err = 0;
-        int32_t bad_file = -1;
-        int64_t read_total = 0;
-        for (int s = 0; s < t->nseg; ++s) {
-            const Segment& sg = t->seg[s];
-            const int fd = open_fd(sg.file, t->cache);
-            if (fd < 0) {
-                err = -fd;
-                bad_file = sg.file;
-                break;
-            }
-            int64_t done = 0;
-            while (done < sg.length) {
-                const size_t want = static_cast<size_t>(std::min<int64_t>(sg.length - done, CHUNK));
-                const ssize_t got = ::pread(fd, sg.dst + done, want, static_cast<off_t>(sg.offset + done));
-                if (got < 0) {
-                    if (errno == EINTR) {
-                        continue;
-                    }
-                    err = errno;
-                    bad_file = sg.file;
-                    break;
-                }
-                if (got == 0) {
-                    err = -1;
-                    bad_file = sg.file;
-                    break;
-                }
-                done += got;
-            }
-            if (err != 0) {
-                break;
-            }
-            read_total += done;
-            if (!t->cache) {
-#if defined(__linux__) && defined(POSIX_FADV_DONTNEED)
-                const int64_t ps = page_size;
-                const int64_t first = (sg.offset / ps) * ps;
-                const int64_t end = ((sg.offset + sg.length + ps - 1) / ps) * ps;
-                if (end > first) {
-                    ::posix_fadvise(fd, static_cast<off_t>(first), static_cast<off_t>(end - first), POSIX_FADV_DONTNEED);
-                }
-#endif
-            }
+        if (t->big >= 2 && help_on.load(std::memory_order_acquire)) {
+            offer_help(item, t);
         }
-        if (read_total > 0) {
-            bytes_read.fetch_add(read_total, std::memory_order_relaxed);
-        }
-        t->done_ns = now_ns();
-        if (err == 0) {
-            completed.fetch_add(1, std::memory_order_relaxed);
-            t->settle(DONE);
-        } else {
-            t->error = err;
-            t->failed_file = bad_file;
-            failed.fetch_add(1, std::memory_order_relaxed);
-            t->settle(FAILED);
-        }
+        read_segments(t, false, bounce);
         drop_ref(item.index);
     }
 
-    void worker_loop() noexcept {
-        WorkItem item;
+    // `t` offered on help_ring to as many idle workers as it has big segments less one (none where all are busy),
+    // each offer a reference of the ticket's, taken before the push: the taker holds one meanwhile, so an offer the
+    // ring refuses gives its reference back without the ticket going.
+    void offer_help(const WorkItem& item, Ticket* t) noexcept {
+        const int want = std::min({t->big - 1, workers.load(std::memory_order_acquire) - 1,
+                                   idle.load(std::memory_order_acquire)});
+        for (int k = 0; k < want; ++k) {
+            t->refs.fetch_add(1, std::memory_order_acq_rel);
+            if (!help_ring.push(item)) {
+                t->refs.fetch_sub(1, std::memory_order_acq_rel);
+                break;
+            }
+            work_cell.wake_one();
+        }
+    }
+
+    // File `file`'s O_DIRECT descriptor, or -1: not allowed it, or its filesystem refuses O_DIRECT.
+    int direct_fd(int32_t file) noexcept {
+#if defined(__linux__) && defined(O_DIRECT)
+        if (file < 0 || file >= n_files.load(std::memory_order_acquire)) {
+            return -1;
+        }
+        FileSlot& slot = files[file];
+        if (!slot.direct_ok.load(std::memory_order_acquire)) {
+            return -1;
+        }
+        const int existing = slot.fd_direct.load(std::memory_order_acquire);
+        if (existing != -1) {
+            return existing >= 0 ? existing : -1;
+        }
+        const int nfd = ::open(slot.path.c_str(), O_RDONLY | O_DIRECT);
+        if (nfd < 0) {
+            if (errno == EINVAL) {
+                refuse_direct(slot);
+            }
+            return -1;
+        }
+        int expected = -1;
+        if (!slot.fd_direct.compare_exchange_strong(expected, nfd, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            ::close(nfd);
+            return expected >= 0 ? expected : -1;
+        }
+        return nfd;
+#else
+        (void)file;
+        return -1;
+#endif
+    }
+
+    void refuse_direct(FileSlot& slot) noexcept {
+        int was = slot.fd_direct.load(std::memory_order_acquire);
+        while (was != -2) {
+            if (slot.fd_direct.compare_exchange_weak(was, -2, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                direct_off.fetch_add(1, std::memory_order_relaxed);
+                if (was >= 0) {
+                    slot.fd_refused.store(was, std::memory_order_release);
+                }
+                return;
+            }
+        }
+    }
+
+    // A segment read by O_DIRECT: its aligned blocks, BOUNCE bytes at a time, into the worker's bounce buffer and its
+    // own bytes copied out.  0, the errno (-1: past the file's end), or CACHED: not by O_DIRECT (none allowed, or its
+    // filesystem refused it: the whole segment to be read the cached way).
+    int read_direct(const Segment& sg, int64_t& read, Bounce& bounce) noexcept {
+        const int fd = direct_fd(sg.file);
+        if (fd < 0) {
+            return CACHED;
+        }
+        uint8_t* buf = bounce.get();
+        const int64_t end = sg.offset + sg.length;
+        int64_t pos = sg.offset;
+        while (pos < end) {
+            const int64_t start = pos - pos % ALIGN;
+            const int64_t span = end - start;
+            const int64_t want = std::min<int64_t>(BOUNCE, (span + ALIGN - 1) / ALIGN * ALIGN);
+            const ssize_t got = ::pread(fd, buf, static_cast<size_t>(want), static_cast<off_t>(start));
+            if (got < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EINVAL) {
+                    refuse_direct(files[sg.file]);
+                    return CACHED;
+                }
+                return errno;
+            }
+            const int64_t until = std::min<int64_t>(end, start + got);
+            if (until <= pos) {
+                return -1;                                // past the file's end
+            }
+            std::memcpy(sg.dst + (pos - sg.offset), buf + (pos - start), static_cast<size_t>(until - pos));
+            pos = until;
+        }
+        read = sg.length;
+        direct.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+
+    // One segment read into its destination: 0, or the errno (-1: past the file's end) with its file.
+    int read_segment(const Segment& sg, int cache, int64_t& read, Bounce& bounce) noexcept {
+        if (!cache && sg.length > 0) {
+            const int got = read_direct(sg, read, bounce);
+            if (got != CACHED) {
+                return got;
+            }
+        }
+        const int fd = open_fd(sg.file, cache);
+        if (fd < 0) {
+            return -fd;
+        }
+        int64_t done = 0;
+        while (done < sg.length) {
+            const size_t want = static_cast<size_t>(std::min<int64_t>(sg.length - done, CHUNK));
+            const ssize_t got = ::pread(fd, sg.dst + done, want, static_cast<off_t>(sg.offset + done));
+            if (got < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return errno;
+            }
+            if (got == 0) {
+                return -1;
+            }
+            done += got;
+        }
+        read = done;
+        if (!cache) {
+#if defined(__linux__) && defined(POSIX_FADV_DONTNEED)
+            const int64_t ps = page_size;
+            const int64_t first = (sg.offset / ps) * ps;
+            const int64_t end = ((sg.offset + sg.length + ps - 1) / ps) * ps;
+            if (end > first) {
+                ::posix_fadvise(fd, static_cast<off_t>(first), static_cast<off_t>(end - first), POSIX_FADV_DONTNEED);
+            }
+#endif
+        }
+        return 0;
+    }
+
+    // The segments of `t` claimed one at a time, the longest first, and read -- by its taker or by a helper -- until
+    // none is left; after a segment failed, the rest only counted off.  The reader that counts off the last settles
+    // the ticket, every segment's bytes and the first failure's errno written before (left's acq_rel decrement, then
+    // settle's release).
+    void read_segments(Ticket* t, bool helper, Bounce& bounce) noexcept {
         for (;;) {
-            if (ring_waited.pop(item) || ring_ahead.pop(item)) {
-                run_item(item);
+            const int q = t->claim.fetch_add(1, std::memory_order_acq_rel);
+            if (q >= t->nseg) {
+                return;
+            }
+            const Segment& sg = t->seg[t->order[q]];
+            if (!t->failing.load(std::memory_order_acquire)) {
+                int64_t read = 0;
+                const int err = read_segment(sg, t->cache, read, bounce);
+                if (read > 0) {
+                    bytes_read.fetch_add(read, std::memory_order_relaxed);
+                }
+                if (err != 0 && t->failing.compare_set_strong(0, 1)) {
+                    t->error = err;
+                    t->failed_file = sg.file;
+                }
+                if (helper) {
+                    helped.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (t->left.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                t->done_ns = now_ns();
+                if (t->failing.load(std::memory_order_acquire)) {
+                    failed.fetch_add(1, std::memory_order_relaxed);
+                    t->settle(FAILED);
+                } else {
+                    completed.fetch_add(1, std::memory_order_relaxed);
+                    t->settle(DONE);
+                }
+            }
+        }
+    }
+
+    // A read under way offered for help first (its offer's reference: the segments left shared, then let go), else
+    // the queue's next.
+    bool work_once(Bounce& bounce) noexcept {
+        WorkItem item;
+        if (help_ring.pop(item)) {
+            read_segments(ticket_at(item.index), true, bounce);
+            drop_ref(item.index);
+            return true;
+        }
+        if (ring_waited.pop(item) || ring_ahead.pop(item)) {
+            run_item(item, bounce);
+            return true;
+        }
+        return false;
+    }
+
+    void worker_loop() noexcept {
+        Bounce bounce;                                     // (its bytes made on its first O_DIRECT read)
+        for (;;) {
+            if (work_once(bounce)) {
                 continue;
             }
             const uint32_t cg = work_cell.gen();
+            idle.fetch_add(1, std::memory_order_acq_rel);
             std::atomic_thread_fence(std::memory_order_seq_cst);
-            if (ring_waited.pop(item) || ring_ahead.pop(item)) {
-                run_item(item);
+            if (work_once(bounce)) {
+                idle.fetch_sub(1, std::memory_order_acq_rel);
                 continue;
             }
             if (stop.load(std::memory_order_acquire)) {
+                idle.fetch_sub(1, std::memory_order_acq_rel);
                 break;
             }
             work_cell.wait(cg, NAP_US);
+            idle.fetch_sub(1, std::memory_order_acq_rel);
         }
     }
 
@@ -384,6 +579,10 @@ struct Readers {
         }
         drain_remaining(ring_waited);
         drain_remaining(ring_ahead);
+        WorkItem offered;
+        while (help_ring.pop(offered)) {             // (offers no worker took: their references let go)
+            drop_ref(offered.index);
+        }
         const int nf = std::min(MAX_FILES, n_files.load(std::memory_order_acquire));
         for (int i = 0; i < nf; ++i) {
             const int fc = files[i].fd_cached.exchange(-1, std::memory_order_acq_rel);
@@ -393,6 +592,14 @@ struct Readers {
             const int fn = files[i].fd_nocache.exchange(-1, std::memory_order_acq_rel);
             if (fn >= 0) {
                 ::close(fn);
+            }
+            const int fdd = files[i].fd_direct.exchange(-1, std::memory_order_acq_rel);
+            if (fdd >= 0) {
+                ::close(fdd);
+            }
+            const int fdr = files[i].fd_refused.exchange(-1, std::memory_order_acq_rel);
+            if (fdr >= 0) {
+                ::close(fdr);
             }
         }
     }
@@ -417,6 +624,7 @@ API void* qz_rd_new(int workers) {
     auto owned = std::make_unique<Readers>();
     Readers* r = owned.get();
     const int n = workers >= 0 ? workers : 1;
+    r->workers.store(n, std::memory_order_release);
     r->threads.reserve(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         r->threads.emplace_back([r] { r->worker_loop(); });
@@ -481,9 +689,16 @@ API int64_t qz_rd_submit(void* h, int priority, int cache, int nseg, const int32
     t->failed_file = -1;
     t->taken_ns = 0;
     t->done_ns = 0;
+    t->big = 0;
     for (int s = 0; s < nseg; ++s) {
         t->seg[s] = Segment{files[s], offsets[s], lengths[s], reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(dsts[s]))};
+        t->order[s] = s;
+        t->big += lengths[s] >= HELP_MIN;
     }
+    std::stable_sort(t->order, t->order + nseg, [t](int a, int b) { return t->seg[a].length > t->seg[b].length; });
+    t->claim.store(0, std::memory_order_relaxed);
+    t->left.store(nseg, std::memory_order_relaxed);
+    t->failing.store(0, std::memory_order_relaxed);
     t->state.store(QUEUED, std::memory_order_release);
     t->caller_held.store(1, std::memory_order_release);
     t->refs.store(2, std::memory_order_release);
@@ -610,4 +825,34 @@ API void qz_rd_counts(void* h, int64_t* out) {
     out[3] = r->failed.load(std::memory_order_relaxed);
     out[4] = r->bytes_read.load(std::memory_order_relaxed);
     out[5] = r->refused.load(std::memory_order_relaxed);
+    out[6] = r->helped.load(std::memory_order_relaxed);
+    out[7] = r->direct.load(std::memory_order_relaxed);
+    out[8] = r->direct_off.load(std::memory_order_relaxed);
+}
+
+// File `fid` read past the file cache by O_DIRECT where its filesystem takes it (`on` 1), or the cached way with its
+// pages dropped after (0, the default).  Whether this build can (Linux with O_DIRECT).
+API int32_t qz_rd_file_direct(void* h, int32_t fid, int on) {
+    Readers* r = static_cast<Readers*>(h);
+#if defined(__linux__) && defined(O_DIRECT)
+    if (!r || fid < 0 || fid >= r->n_files.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    r->files[fid].direct_ok.store(on ? 1 : 0, std::memory_order_release);
+    return 1;
+#else
+    (void)r;
+    (void)fid;
+    (void)on;
+    return 0;
+#endif
+}
+
+// Whether a read of two segments of HELP_MIN or more is read by idle workers with its taker (1, the default), or by
+// its taker alone (0).
+API void qz_rd_help(void* h, int on) {
+    Readers* r = static_cast<Readers*>(h);
+    if (r) {
+        r->help_on.store(on ? 1 : 0, std::memory_order_release);
+    }
 }

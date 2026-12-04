@@ -527,6 +527,8 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_DEMAND_PROMPT_GB` | `2` | オンデマンドプリフィル時に一時的な GPU メモリへまとめて読むエキスパートの上限 GB。 |
 | `QUANTEEZE_READ_THREADS` | `auto` | オンデマンド読込に使うスレッド数（`auto`: ローカル SSD では 4、Lustre/GPFS/NFS 等では 16）。 |
 | `QUANTEEZE_DEMAND_READ_NATIVE` | `auto` | オンデマンド SSD 読込のロックフリー C++ `pread` プール（`auto`: 自動ビルド＋バイト一致照合 / `off`: Python プール）。 |
+| `QUANTEEZE_READ_HELP` | `on` | C++ リーダーで、256 KiB 以上の区間を 2 つ以上持つ読み込みを、空いているリーダースレッドと分け合って読む（長い区間から順に。`off`: 受け取ったスレッドだけで読む）。 |
+| `QUANTEEZE_READ_DIRECT` | `auto` | Linux で、ファイルキャッシュを通さない読み込みを `O_DIRECT` で行う（リーダースレッドごとに 4 MB のバッファ）。受け付けないファイルシステムでは、これまでどおりキャッシュ経由で読む（`auto`: ローカルのファイルシステムだけ。NFS・Lustre・SMB などでは使わない / `on`: すべて / `off`: 使わない）。 |
 | `QUANTEEZE_DEMAND_STM` | `auto` | 同梱 [`kamestm`](src/quanteeze/vendor/kamepoolalloc/README.md) ベースの C++20 STM 配置・パスリーストラッキング・ランダーエンジン（`auto`: macOS / CUDA の対応環境で有効化し非対応時は静かに Python へフォールバック / `on` / `shadow` / `off`）。 |
 | `QUANTEEZE_NATIVE` | `on` | C++20 nanobind ネイティブ拡張を自動コンパイル・読み込みする（`off` で純 Python フォールバック、キャッシュ先は `QUANTEEZE_CACHE_DIR` 既定 `~/.cache/quanteeze`）。 |
 

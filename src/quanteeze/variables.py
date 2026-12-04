@@ -208,6 +208,15 @@ _TABLE = [
     ('QUANTEEZE_DEMAND_READ_NATIVE', 'auto', 'experts', 'load',
      'zero-GIL lock-free C++ pread reader pool for on-demand SSD streaming (quanteeze.native_reads): auto '
      '(compiled and bit-checked against Python readers; off: Python thread pool)'),
+    ('QUANTEEZE_READ_HELP', 'on', 'experts', 'load',
+     'with the C++ readers (QUANTEEZE_DEMAND_READ_NATIVE): on, a read of two segments of 256 KiB or more is read by '
+     'idle reader threads together with the one that took it, its segments claimed one at a time, the longest '
+     'first; off: by the thread that took it alone'),
+    ('QUANTEEZE_READ_DIRECT', 'auto', 'experts', 'load',
+     'with the C++ readers on Linux: a read past the file cache goes by O_DIRECT through a 4 MB buffer of each '
+     'reader thread (made on its first such read), a file whose filesystem refuses it read the cached way with its '
+     'pages dropped after, as before.  auto: files on local filesystems (not NFS, Lustre, SMB, ...); on: every file; '
+     'off: none.  The Mac reads past its cache by F_NOCACHE either way'),
     ('QUANTEEZE_HOST_EXPERTS_BY', 'auto', 'experts', 'load',
      'how the host\'s copy of the experts (QUANTEEZE_HOST_EXPERTS_GB) is chosen: rows, an equal share of every '
      'layer\'s experts; layers, whole tensors from the first layer on; auto, rows (but layers on a network file '
