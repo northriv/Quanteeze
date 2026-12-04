@@ -295,6 +295,38 @@ def test_an_mlx_lm_checkpoints_table_is_read_from_the_ssd_as_held(tmp_path, rows
     assert all(mx.array_equal(x, y).item() for x, y in zip(_logits(got, TOKENS), _logits(ref, TOKENS)))
 
 
+def test_an_mlx_lm_checkpoint_whose_tables_span_shards_is_read_from_the_ssd(tmp_path):
+    """mlx-community's Qwen4-35B-A3B-4bit holds its n-gram tables across three shards, the middle one of tables alone.
+    quanteeze.ple_store's view leaves that shard out; the head tables left in the other two are the SSD's to serve,
+    not a model missing heads, and the model read from the view gives the logits of the one that holds them."""
+    from quanteeze import ple_store
+    ref = _reference(quantized=True)
+    weights = _mlx_lm(ref)
+    table = 'model.layers.1.ple.ple_embedding.ngram_embedding.'
+
+    def of(heads):
+        return [k for k in weights if k.startswith(table) and int(k[len(table):].split('.')[0]) in heads]
+
+    heads = sorted({int(k[len(table):].split('.')[0]) for k in weights if k.startswith(table)})
+    assert len(heads) >= 3
+    rest = sorted(k for k in weights if not k.startswith(table))
+    half = len(rest) // 2
+    files = {'model-00001-of-00003.safetensors': rest[:half] + of(heads[:1]),
+             'model-00002-of-00003.safetensors': of(heads[1:-1]),
+             'model-00003-of-00003.safetensors': rest[half:] + of(heads[-1:])}
+    path = tmp_path / 'model'
+    path.mkdir()
+    for name, keys in files.items():
+        mx.save_safetensors(str(path / name), {k: weights[k] for k in keys})
+    (path / 'model.safetensors.index.json').write_text(json.dumps(
+        {'metadata': {}, 'weight_map': {k: name for name, keys in files.items() for k in keys}}))
+    (path / 'config.json').write_text(json.dumps(_config(quantized=True)))
+    ple_store.prepare(path, tmp_path / 'view')
+    assert not (tmp_path / 'view' / 'model-00002-of-00003.safetensors').exists()
+    got = _load(tmp_path / 'view')
+    assert all(mx.array_equal(x, y).item() for x, y in zip(_logits(got, TOKENS), _logits(ref, TOKENS)))
+
+
 def test_an_mlx_lm_checkpoints_names_and_shapes_are_known():
     """The names the tests write as mlx-lm's are those of mlx-community's Qwen4-35B-A3B-4bit, so the layout
     undone is the one the Hub's builds have."""

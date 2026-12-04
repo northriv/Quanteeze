@@ -117,7 +117,10 @@ def from_mlx_lm(model, weights):
         for name in ('layer_multipliers', 'ngram_heads_vocab_sizes', 'ngram_heads_offsets'):
             out.setdefault(f'{base}.{name}', getattr(embedding, name))
         heads = tables.pop(f'{base}.ngram_embedding', None)
-        if heads is None:
+        own = embedding.ngram_embedding
+        if heads is None or not isinstance(own, ShardedEmbedding):
+            # read from the SSD (a quanteeze.ple_store view): what heads the view's shards still hold are left over
+            # (a shard of tables alone is left out of it, as mlx-community's Qwen4-35B-A3B-4bit has), not the model's
             continue
         if sorted(heads) != list(range(embedding.ngram_heads)):
             raise ValueError(f'{base}: the checkpoint holds the n-gram tables of heads {sorted(heads)}, '
@@ -126,9 +129,6 @@ def from_mlx_lm(model, weights):
         want = [int(s) for s in embedding.ngram_heads_vocab_sizes.tolist()]
         if sizes != want:
             raise ValueError(f'{base}: head tables of {sizes} rows, the config\'s hash takes {want}')
-        own = embedding.ngram_embedding
-        if not isinstance(own, ShardedEmbedding):        # read from the SSD (a quanteeze.ple_store view)
-            continue
         padded, dims = own.shard_offsets[-1], own.dims
         pad = padded - sum(sizes)
         dtype = heads[0].get('scales', heads[0]['weight']).dtype
