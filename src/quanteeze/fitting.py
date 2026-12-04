@@ -39,14 +39,17 @@ def group_size(bits):
 def switch_bits(switch):
     """The bits of a SwitchGLU's experts (the least of its projections'), FLOAT_BITS when they are
     not quantized."""
-    bits = [getattr(getattr(switch, p), 'bits', None) for p in ('gate_proj', 'up_proj', 'down_proj')]
+    from . import arch
+    bits = [getattr(getattr(switch, p), 'bits', None) for p in arch.projections(switch)]
     return FLOAT_BITS if None in bits else min(bits)
 
 
 def weights(switch):
-    """The number of scalar weights in a SwitchGLU's experts across all projections."""
+    """The number of scalar weights in a SwitchGLU's experts across all projections (gate, up and down, or up and
+    down alone)."""
+    from . import arch
     n = 0
-    for p in ('gate_proj', 'up_proj', 'down_proj'):
+    for p in arch.projections(switch):
         projection = getattr(switch, p)
         if projection.weight.ndim == 4 or getattr(projection, 'mode', 'affine') in GGML_MODES:
             experts, rows, nb, _ = projection.weight.shape

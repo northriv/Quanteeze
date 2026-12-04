@@ -101,14 +101,24 @@ class SSDTable(nn.Module):
         )
 
 
+def tied(lm):
+    """Whether language model `lm` produces its logits through its token embedding (`tie_word_embeddings`), as its
+    `args` say (mlx-lm's models and most of mlx-vlm's) or its `config` (mlx-vlm's Gemma 4, whose logits always go
+    through `embed_tokens.as_linear`).  A tied table stays in memory: the output reads all of it every step, which a
+    table read a row at a time cannot provide (Gemma 4 with the table on the SSD failed every request with
+    "'SSDTable' object has no attribute 'as_linear'")."""
+    return any(getattr(getattr(lm, a, None), 'tie_word_embeddings', False) is True for a in ('args', 'config'))
+
+
 def install(model, path):
     """Replace `model`'s untied token embedding (`NAMES` under `language_model.model`) with an `SSDTable`
-    when `QUANTEEZE_EMBED_SSD=on` and the checkpoint matches bit-for-bit; returns bytes released (`0` otherwise)."""
+    when `QUANTEEZE_EMBED_SSD=on` and the checkpoint matches bit-for-bit; returns bytes released (`0` otherwise).
+    A tied embedding (`tied`) is left as it is."""
     if not enabled():
         return 0
     lm = getattr(model, 'language_model', model)
     inner = getattr(lm, 'model', None)
-    if inner is None or getattr(getattr(lm, 'args', None), 'tie_word_embeddings', False):
+    if inner is None or tied(lm):
         return 0
     for name in NAMES:
         table = inner.get(name) if isinstance(inner, dict) else None
@@ -128,7 +138,8 @@ def install(model, path):
     if index is None:
         return 0
     base = next(
-        (f'{p}{n}' for n in (name, 'embed') for p in ('language_model.model.', 'model.language_model.', 'model.', '')
+        (f'{p}{n}' for n in (name, 'embed', 'tok_embeddings') for p in ('language_model.model.', 'model.language_model.',
+                                                                         'model.', '')
          if f'{p}{n}.weight' in index),
         None,
     )

@@ -172,12 +172,14 @@ def _take_rows(arr, take_idx):
 
 class DemandSwitchGLU(nn.Module):
     """An MoE layer's `switch_mlp` holding `slots` experts in memory and reading missing ones on
-    demand through `Demand`."""
+    demand through `Demand`.  `gate_proj` None: experts of up and down alone (Amazon Ergo), its
+    activation called (up, None)."""
 
     def __init__(self, layer, gate_proj, up_proj, down_proj, experts, num_experts, activation, demand):
         super().__init__()
         self.layer = layer
         self.gate_proj, self.up_proj, self.down_proj = gate_proj, up_proj, down_proj
+        self.projections = tuple(p for p, a in zip(PROJECTIONS, (gate_proj, up_proj, down_proj)) if a is not None)
         self.activation = activation
         self.weighs = expert_qmv.weighs(activation)
         self.demand = demand
@@ -220,7 +222,7 @@ class DemandSwitchGLU(nn.Module):
 
         idx = mx.array(slots_arr.astype(np.int32))
         written = []
-        for p in PROJECTIONS:
+        for p in self.projections:
             proj = getattr(self, p)
             w, s, b = arrays_by_proj[p]
             _place_attr(proj, 'weight', idx, w)
@@ -257,7 +259,7 @@ class DemandSwitchGLU(nn.Module):
         self.route[self.experts] = np.arange(self.experts.size)
         self._identity = False
         written = []
-        for p in PROJECTIONS:
+        for p in self.projections:
             proj = getattr(self, p)
             w_raw, s_raw, b_raw = arrays_by_proj[p]
             w, s, b = _with_weight_room(w_raw), _to_device(s_raw), _to_device(b_raw)
@@ -351,26 +353,28 @@ class Demand:
 
         first_layer = moe_indices[0]
         first_switch = arch.switch_of(layers[first_layer])
-        num_experts = first_switch.gate_proj.weight.shape[0]
+        self.projections = arch.projections(first_switch)      # gate, up, down -- or up, down (Amazon Ergo)
+        first = self.projections[0]
+        num_experts = first_switch.up_proj.weight.shape[0]
         if isinstance(checkpoint, requant.Flat):
             bits_spec, gs = checkpoint.bits, checkpoint.group_size
             per_expert = 0.0
-            for p in PROJECTIONS:
+            for p in self.projections:
                 out_d, in_d = _proj_dims(getattr(first_switch, p))
                 eff_b, _, eff_mode = requant.effective_format(bits_spec, in_d, gs)
                 per_expert += fitting.quantized_bytes(
                     out_d * in_d, eff_mode if eff_mode in requant.UNIFORM_MODES else eff_b
                 )
         else:
-            mode = self.base.mode(first_layer, 'gate_proj') or 'affine'
-            _, in_dims = _proj_dims(first_switch.gate_proj)
-            gs, bits = self.base.quantization(first_layer, 'gate_proj', in_dims)
+            mode = self.base.mode(first_layer, first) or 'affine'
+            _, in_dims = _proj_dims(getattr(first_switch, first))
+            gs, bits = self.base.quantization(first_layer, first, in_dims)
             total_expert_bytes = (
                 self.base.total_bytes(moe_indices)
                 if hasattr(self.base, 'total_bytes')
                 else sum(
                     self.base.nbytes(self.base.name(l, p, part))
-                    for l in moe_indices for p in PROJECTIONS for part in NAMES if self.base.has(l, p, part)
+                    for l in moe_indices for p in self.projections for part in NAMES if self.base.has(l, p, part)
                 )
             )
             per_expert = total_expert_bytes // max(1, num_experts * len(moe_indices))
@@ -392,7 +396,7 @@ class Demand:
         can_share = (not isinstance(checkpoint, requant.Flat)
                      and hasattr(self.base, 'tensors') and hasattr(self.base, 'has') and hasattr(self.base, 'name'))
         for l in moe_indices:
-            for p in PROJECTIONS:
+            for p in self.projections:
                 if can_share:
                     sig = (
                         p,
@@ -438,7 +442,7 @@ class Demand:
         for idx, l in enumerate(moe_indices):
             old_switch = arch.switch_of(layers[l])
             projs = {}
-            for p in PROJECTIONS:
+            for p in self.projections:
                 w, s, b = reader.experts(l, p, init_ids)
                 if isinstance(checkpoint, requant.Flat):
                     p_bits, p_gs, p_mode = _proj_meta(w, s, checkpoint.bits)
@@ -451,7 +455,7 @@ class Demand:
                 del w, s, b
                 mx.eval(projs[p].parameters())
             d_switch = DemandSwitchGLU(
-                l, projs['gate_proj'], projs['up_proj'], projs['down_proj'],
+                l, projs.get('gate_proj'), projs['up_proj'], projs['down_proj'],
                 init_ids, num_experts, old_switch.activation, self,
             )
             arch.set_switch(layers[l], d_switch)
@@ -583,7 +587,7 @@ class Demand:
 
         arrays, groups = [], {}
         layer_kind, layer_bits = None, None
-        for p in PROJECTIONS:
+        for p in self.projections:
             p_mode = self.base.mode(layer, p) or 'affine'
             if p_mode not in ('affine', 'mxfp4'):
                 if self._cpu is not None:
@@ -642,7 +646,7 @@ class Demand:
                         if self._cpu_load is not None:
                             self._cpu_load.threads = pool.threads
                         rng = np.random.default_rng(0)
-                        n_held = int(next(iter(spec['arrays']['gate_proj'].values())).shape[0])
+                        n_held = int(next(iter(spec['arrays'][self.projections[0]].values())).shape[0])
                         for slot in range(cpu_experts.CHECKS):
                             xs = rng.normal(0, 1, hidden_dim).astype(np.float32)
                             if (pool.expert(cpu_experts.layer_expert(spec, slot % n_held), xs) is None
@@ -691,7 +695,7 @@ class Demand:
             return None
         rooms = {}
         segs = []
-        for p in PROJECTIONS:
+        for p in self.projections:
             room = self.buffers[(layer, p)][worker_slot]
             got = self.checkpoint.segments(layer, p, int(expert), room)
             if not got:
@@ -705,7 +709,7 @@ class Demand:
         exp_id = int(expert)
 
         def finish():
-            return exp_id, {p: ckpt.made(layer, p, rooms[p]) for p in PROJECTIONS}
+            return exp_id, {p: ckpt.made(layer, p, rooms[p]) for p in self.projections}
 
         check = None
         if native_reads.checking():
@@ -838,7 +842,7 @@ class Demand:
                     if any(native_flags):
                         to_eval = [
                             a for flag, (_, d) in zip(native_flags, results) if flag
-                            for p in PROJECTIONS for a in d[p] if a is not None
+                            for p in self.projections for a in d[p] if a is not None
                         ]
                         if to_eval:
                             mx.eval(to_eval)
@@ -852,7 +856,7 @@ class Demand:
                                 else mx.concatenate([r[1][p][i] for r in results], axis=0)
                                 for i in range(len(NAMES))
                             ]
-                            for p in PROJECTIONS
+                            for p in self.projections
                         }
                     batch_written = switch.place_many(batch_slots, batch_exps_done, batch_arrays)
                     if batch_written:
@@ -1065,7 +1069,7 @@ class Demand:
             cap = max(8, 1 << max(0, m - 1).bit_length())
             copied = {}
             targets = []
-            for p in PROJECTIONS:
+            for p in self.projections:
                 parts = []
                 for part in NAMES:
                     if not self.base.has(layer, p, part):
@@ -1119,7 +1123,7 @@ class Demand:
         if layer is None or not self._has_tensor_table():
             return self.per_expert
         total = 0
-        for p in PROJECTIONS:
+        for p in self.projections:
             for part in NAMES:
                 if not self.base.has(layer, p, part):
                     continue
@@ -1172,7 +1176,7 @@ class Demand:
                 if isinstance(self.checkpoint, requant.Flat) else self.base
             )
             projs = {}
-            for p in PROJECTIONS:
+            for p in self.projections:
                 w, s, b = reader.experts(layer, p, exp_ids)
                 if on_cuda:
                     w, s, b = _with_weight_room(w), _to_device(s), _to_device(b)
@@ -1191,7 +1195,7 @@ class Demand:
         ahead_map = getattr(self.base, '_ahead', None)
         remaining_targets = []
         stage_meta = {}
-        for p in PROJECTIONS:
+        for p in self.projections:
             for part in NAMES:
                 if not self.base.has(layer, p, part):
                     continue
@@ -1253,7 +1257,7 @@ class Demand:
                 mx.clear_cache()
 
         projs = {}
-        for p in PROJECTIONS:
+        for p in self.projections:
             parts = []
             for part in NAMES:
                 slot_key = (p, part)
@@ -1317,7 +1321,7 @@ class Demand:
                     _take_rows(getattr(source_projs[p], part, None), take_idx)
                     for part in NAMES
                 ]
-                for p in PROJECTIONS
+                for p in self.projections
             }
             if stm is not None and stm.started:
                 stm.wait_layer_idle(layer)
@@ -1339,7 +1343,7 @@ class Demand:
             if host is not None:
                 host_bufs = {}
                 host_targets = []
-                for p in PROJECTIONS:
+                for p in self.projections:
                     for part in NAMES:
                         if not self.base.has(layer, p, part):
                             continue
@@ -1356,23 +1360,23 @@ class Demand:
                             else q2_experts._as_mlx(mx.array(host_bufs[(p, part)][0]), host_bufs[(p, part)][1])
                             for part in NAMES
                         ]
-                        for p in PROJECTIONS
+                        for p in self.projections
                     }
         if fetched is None:
             reader = (
                 requant.Reader(self.base.path, self.checkpoint.bits, self.checkpoint.group_size)
                 if isinstance(self.checkpoint, requant.Flat) else self.base
             )
-            fetched = ({p: reader.experts(layer, p, to_read) for p in PROJECTIONS} if to_read.size else None)
+            fetched = ({p: reader.experts(layer, p, to_read) for p in self.projections} if to_read.size else None)
         with self._seq_lock:
             self.prefill_read_s += time.perf_counter() - t_read
         fetch_map = {int(e): idx for idx, e in enumerate(to_read)}
-        slot_arrays = {p: [[], [], []] for p in PROJECTIONS}
+        slot_arrays = {p: [[], [], []] for p in self.projections}
         for e in new_exps:
             e_int = int(e)
             if e_int in last_map:
                 j = last_map[e_int]
-                for p in PROJECTIONS:
+                for p in self.projections:
                     lp = source_projs[p]
                     arrs = (
                         lp.weight[j:j + 1],
@@ -1383,7 +1387,7 @@ class Demand:
                         slot_arrays[p][idx_part].append(val)
             else:
                 j = fetch_map[e_int]
-                for p in PROJECTIONS:
+                for p in self.projections:
                     for idx_part, a in enumerate(fetched[p]):
                         slot_arrays[p][idx_part].append(None if a is None else a[j:j + 1])
         stacked = {
@@ -1393,7 +1397,7 @@ class Demand:
                       else mx.concatenate(slot_arrays[p][idx_part], axis=0))
                 for idx_part in range(len(NAMES))
             ]
-            for p in PROJECTIONS
+            for p in self.projections
         }
         if stm is not None and stm.started:
             stm.wait_layer_idle(layer)
@@ -1438,7 +1442,7 @@ class Demand:
         with self._stream_lock:
             self._stream_threads.add(threading.get_ident())
         out = {}
-        for p in PROJECTIONS:
+        for p in self.projections:
             buf = self.buffers[(layer, p)][worker_slot]
             out[p] = self.checkpoint.expert(layer, p, int(expert), buf, cache=True)
         return expert, out
@@ -1532,13 +1536,13 @@ class Demand:
                         and not (host is not None and host.holds_layer(nxt))):
                     self.base.ahead([
                         (self.base.name(nxt, p, part), None)
-                        for p in PROJECTIONS for part in NAMES if self.base.has(nxt, p, part)
+                        for p in self.projections for part in NAMES if self.base.has(nxt, p, part)
                     ])
                 if in_layer_mode:
                     all_ids = np.arange(self.num_experts, dtype=np.int64)
                     projs = self._load_prefill_projs(layer, switch, all_ids, self.num_experts)
                     temp = DemandSwitchGLU(
-                        layer, projs['gate_proj'], projs['up_proj'], projs['down_proj'],
+                        layer, projs.get('gate_proj'), projs['up_proj'], projs['down_proj'],
                         all_ids, self.num_experts, switch.activation, None,
                     )
                     self._prefill_active = (layer, projs, temp, set(int(e) for e in needed))
@@ -1561,7 +1565,7 @@ class Demand:
                     )
                     batch_projs = self._load_prefill_projs(layer, switch, batch, cap_rows)
                     temp = DemandSwitchGLU(
-                        layer, batch_projs['gate_proj'], batch_projs['up_proj'], batch_projs['down_proj'],
+                        layer, batch_projs.get('gate_proj'), batch_projs['up_proj'], batch_projs['down_proj'],
                         batch, self.num_experts, switch.activation, None,
                     )
                     y = expert_qmv.stock(temp, x, temp._local_indices(indices), scores if switch.weighs else None)
@@ -1584,7 +1588,7 @@ class Demand:
                         )
                         batch_projs = self._load_prefill_projs(layer, switch, batch, cap_rows)
                         temp = DemandSwitchGLU(
-                            layer, batch_projs['gate_proj'], batch_projs['up_proj'], batch_projs['down_proj'],
+                            layer, batch_projs.get('gate_proj'), batch_projs['up_proj'], batch_projs['down_proj'],
                             batch, self.num_experts, switch.activation, None,
                         )
                         inside = (~inside_p) if (len(batches) == 1 and inside_p is not None) else np.isin(indices_np, batch)

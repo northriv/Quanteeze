@@ -549,6 +549,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_HOST_NGRAM_GB` | `auto` | CUDA 環境でホスト RAM に常駐させる n-gram テーブル容量 GB。 |
 | `QUANTEEZE_VISION_SSD` | `auto` | 画像エンコード時のみ Vision tower を `mmap` でブロック単位に読み込む（`auto`: 全エキスパートが入り切らない時のみ SSD ストリーミング、ネットワーク FS 上では保持 / `on` / `off`）。 |
 | `QUANTEEZE_EMBED_SSD` | `off` | 非共有トークン埋め込みを `mmap` で行単位に読み込む。 |
+| `QUANTEEZE_NON_EXPERT_BITS` | `auto` | Amazon Ergo：ルーティングされるエキスパート以外の行列（アテンション、密と共有の MLP、出力層。`QUANTEEZE_EMBED_SSD` で SSD から読まないときはトークン埋め込みも）を、読み込み時に量子化する（`auto`: 8 ビット、約 51 GB → 約 24.7 GB / `4` / `off`: 保存されたまま）。 |
 | `QUANTEEZE_APC_ENCRYPT` | `on` | ディスク上のプレフィックスキャッシュ（APC）を AES-256-GCM で暗号化保護する（`on` / `off`）。 |
 | `QUANTEEZE_APC_DISK_SECRET` | `~/.quanteeze/apc-secret` | APC ディスク階層の名義と鍵へ HMAC-SHA-256 で混合する 32 バイトのマシン固有シークレット（0600・macOS は Time Machine 除外、`off` で平文トークン由来ハッシュのみ）。 |
 | `QUANTEEZE_APC_READ_BACK_PLAIN` | `on` | APC から復元した 1 行・パディング無しのキャッシュ（KV 量子化・ドラフター併用なし）を通常リクエストと同じ `KVCache` / `ArraysCache` へ戻し（`quanteeze.apc_plain`）、Qwen3.5 / Qwen3.8-27B のデコード毎トークンのバッチ配列抽出・コピーを省く（`off`: `mlx-vlm` のバッチキャッシュのまま）。 |

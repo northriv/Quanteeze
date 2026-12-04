@@ -832,8 +832,9 @@ def stock(switch, x, indices, weights=None):
     order = None
     inv_order = None
     rows_plan = None
+    gate_proj = getattr(switch, 'gate_proj', None)        # None: experts of up and down alone (Amazon Ergo)
     if do_sort:
-        projs = (switch.up_proj, switch.gate_proj, switch.down_proj)
+        projs = tuple(p for p in (switch.up_proj, gate_proj, switch.down_proj) if p is not None)
         if all(isinstance(getattr(p, 'mode', None), str) and p.mode.startswith('gguf:') for p in projs):
             from . import gguf_qmv
             if gguf_qmv.ON[0] and gguf_qmv._gpu_available():
@@ -856,7 +857,7 @@ def stock(switch, x, indices, weights=None):
             if weights is not None:
                 weights = weights.flatten()[order]
     up = _proj_call(switch.up_proj, x_exp, idx, sorted_indices=do_sort, rows_plan=rows_plan)
-    gate = _proj_call(switch.gate_proj, x_exp, idx, sorted_indices=do_sort, rows_plan=rows_plan)
+    gate = None if gate_proj is None else _proj_call(gate_proj, x_exp, idx, sorted_indices=do_sort, rows_plan=rows_plan)
     if weights is not None:
         hidden = switch.activation(up, gate, weights[..., None, None])
     else:
@@ -873,7 +874,10 @@ def stock(switch, x, indices, weights=None):
 
 
 def decode(switch, x, indices, weights=None):
-    """Run a decode (`T = 1`) or verify (`1 < T <= MAX_TOKENS`) step on `switch`."""
+    """Run a decode (`T = 1`) or verify (`1 < T <= MAX_TOKENS`) step on `switch`.  Experts with no gate
+    projection (Amazon Ergo) go through MLX's ops (stock): the kernels here compute gate and up together."""
+    if getattr(switch, 'gate_proj', None) is None:
+        return stock(switch, x, indices, weights)
     if ON[0] and weights is None and not mx.metal.is_available():
         from . import cuda_experts, gguf_qmv
         if cuda_experts.ON[0] and cuda_experts.takes(switch, x, indices):
@@ -924,7 +928,7 @@ def install_switch(switch):
                 return self._combine(y, *combine) if combine is not None else y
             if any(
                 getattr(p, 'bits', None) is not None and not requant.native(p.bits, getattr(p, 'mode', 'affine'))
-                for p in (self.gate_proj, self.up_proj, self.down_proj)
+                for p in (getattr(self, 'gate_proj', None), self.up_proj, self.down_proj) if p is not None
             ):
                 y = stock(self, x, indices, w)
                 return self._combine(y, *combine) if combine is not None else y

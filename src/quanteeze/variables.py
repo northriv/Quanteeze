@@ -142,6 +142,11 @@ _TABLE = [
     ('QUANTEEZE_GPU_FREE_GB', '0.5', 'memory', 'load',
      'on a GPU with memory of its own (CUDA), GB kept free there by trimming MLX and the CUDA driver memory pool '
      'when unused reserved pool bytes reach 1 GB (off: disabled)'),
+    ('QUANTEEZE_NON_EXPERT_BITS', 'auto', 'memory', 'load',
+     'Amazon Ergo: the matrices beside its routed experts (attention, the dense layer\'s MLP, the shared experts, the '
+     'output head, and the token embedding unless QUANTEEZE_EMBED_SSD reads it from the SSD) quantized to these bits '
+     'as the model loads, affine in groups of 64 -- about 51 GB in BF16 and float32 at the original.  auto: 8 (about '
+     '24.7 GB); 4; off: as stored'),
     ('QUANTEEZE_COMPACT', 'off', 'memory', 'load',
      'on: as much memory left to the experts as can be -- QUANTEEZE_MTP=off, QUANTEEZE_V41_READS_IMAGES=ssd, '
      'QUANTEEZE_VISION_SSD=on, QUANTEEZE_EMBED_SSD=on, and QUANTEEZE_NGRAM_SSD=on unless listed in '
