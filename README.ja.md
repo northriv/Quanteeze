@@ -332,6 +332,7 @@ Windows では、WSL2 の Linux（Ubuntu 24.04、RTX 5060 Ti 16 GB・CUDA 12 で
 - **ファイルの置き場所**：チェックアウトとモデルは WSL のファイルシステム（例：`~/models`）に置きます。`/mnt/c` の下の Windows のドライブは、遅いファイル共有の層を通して読まれます。
 - **メモリ**：WSL の VM が使えるのは Windows のメモリの一部です（`%UserProfile%\.wslconfig` の `memory=` で決まります）。`QUANTEEZE_HOST_EXPERTS_GB` はその範囲に十分収まるよう明示してください。54 GB の VM で 30 GB を試したところ、それでも swap が 9 GB ほどまで増え、`QUANTEEZE_KEEP_STRAIN` の警告が出ました。
 - **VRAM のエキスパート**：WSL2 の CUDA には同時の managed アクセスがないので、MLX は managed メモリを使いません。そのため、GPU が作った配列は、ホストがその番地を取った時点で、固定したホストのメモリへ移ったきりになります。C++ のオンデマンド配信エンジンは、WSL2 では VRAM に置くエキスパートを GPU の番地で登録します（`QUANTEEZE_DEMAND_STM_KEEP_VRAM=auto`）。これより前は、置いたエキスパートがすべてホスト RAM に移り、VRAM にはほとんど残らず、GPU は PCIe 越しに読んでいました。
+- **VRAM のプロンプトキャッシュ**：同じ理由で、プロンプトキャッシュ（APC）のディスクの層は、キャッシュを GPU が作った写しから書き、ディスクから戻したキャッシュを GPU で VRAM へ写します。これより前は、書くたびに使用中の KV キャッシュと線形アテンションの状態が固定したホストのメモリへ移り、その後のデコードは毎トークンそれらを PCIe 越しに読み書きしていました。`QUANTEEZE_APC_ENCRYPT=off` のときのディスクの層は `mlx-vlm` のものなので、まだ移ります。Qwen4-35B-A3B-4bit では、ディスクから戻した問いのデコードが約 13 tok/s で、新しい問いの 19〜20 tok/s より遅いままです（短い測定、原因はまだわかっていません）。
 - **複数 GPU のテスト**：1 つのプロセスの 4 つのスレッドで 4 ランクを動かす `test_parallel_split_glm5_next_matches_single_gpu[4]` が、WSL2 では 15 回に 1 回ほど止まって落ちました。複数の GPU での配信は GPU ごとに別のプロセスで動くため、影響しません。
 
 測定値は [Windows（WSL2）での実測例](#windowswsl2での実測例rtx-5060-ti-16-gbcuda-12) にあります。
@@ -622,6 +623,9 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## バージョン履歴
 
+- **0.9.3**（2026-12-05）
+  - **WSL2 でエキスパートとプロンプトキャッシュを VRAM に保持**：MLX が managed メモリを使わない環境（`cuda_ple.no_managed_memory()`：WSL2）で、C++ のオンデマンド配信エンジンが VRAM に置くエキスパートを GPU の番地で登録するようにしました（`QUANTEEZE_DEMAND_STM_KEEP_VRAM`。以前はすべて固定したホストのメモリへ移っていました）。APC のディスクの層は GPU の写しから書き、戻したテンソルを VRAM へ写すので、使用中の KV キャッシュがホストへ移らなくなりました。両方あわせて、RTX 5060 Ti の Qwen4-35B-A3B-4bit で新しい問いのデコードが 2.2〜2.4 から 19〜20 tok/s になりました（短い測定）。
+  - **Qwen4 MoE の SSD ビュー**：n-gram 表が複数の shard にまたがる `mlx-lm` のチェックポイント（mlx-community の Qwen4-35B-A3B-4bit）を、表を SSD から読む設定（`ple_store`）でも読み込めるようにしました。
 - **0.9.2**（2026-12-04）
   - **Qwen4 MoE**（`qwen4_moe`、例: Qwen4-35B-A3B）対応：`quanteeze.vlm_models.qwen4_moe` を追加し、`mlx-vlm` の `qwen4_exp` モデルおよび Flash-Next 系フック（`arch.flash_next()`）で配信可能にしました。Qwen BF16・`mlx-vlm`・`mlx-lm` の 3 形式のチェックポイント（`input_mix_weight_down` からの `block_inject_weight` 分離、ヘッド別 `HeadTables` n-gram 埋め込み、`patch_embed` の Conv3d 復元と量子化時の拒否、folded `+1` ノルム展開）に対応します。
   - **PLE SSD ビュー・画像プロンプト対応**：`ple_store` でヘッド別 `ngram_embedding.<h>` テーブルと `make_ngram_vocab_size_divisible_by` のパディング行数計算に対応し、`PROMPT_AS`（`mlx_vlm.prompt_utils`）により画像付きプロンプトを `qwen4_exp` と同様に整形できるようにしました。また `hyper`・8 ビット `kv_bits`・`home`・`parallel`・推論強度マッピング（`medium` → `high`、`minimal` → `low`）を `qwen4_moe` に適用しました。
