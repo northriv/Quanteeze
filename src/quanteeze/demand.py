@@ -361,9 +361,10 @@ class Demand:
             per_expert = 0.0
             for p in self.projections:
                 out_d, in_d = _proj_dims(getattr(first_switch, p))
-                eff_b, _, eff_mode = requant.effective_format(bits_spec, in_d, gs)
+                eff_b, eff_gs, eff_mode = requant.effective_format(bits_spec, in_d, gs)
                 per_expert += fitting.quantized_bytes(
-                    out_d * in_d, eff_mode if eff_mode in requant.UNIFORM_MODES else eff_b
+                    out_d * in_d, eff_mode if eff_mode in requant.UNIFORM_MODES else eff_b,
+                    group=eff_gs if eff_mode == 'affine' else None,
                 )
         else:
             mode = self.base.mode(first_layer, first) or 'affine'
@@ -577,12 +578,11 @@ class Demand:
                 return False
 
         act_name = type(switch.activation).__name__
-        if 'SwiGLU' not in act_name:
+        if 'SwiGLU' not in act_name and act_name != 'GeGLU':
             if self._cpu is not None:
                 self._cpu.declined.add(layer)
             return False
-        weighs = bool(getattr(switch, 'weighs', False))
-        activation = 'deepseek_v41' if (weighs or act_name == 'DeepseekV41SwiGLU') else 'plain'
+        activation = cpu_experts.activation_of(switch)
         limit = float(getattr(switch.activation, 'limit', 0.0) or 0.0)
 
         arrays, groups = [], {}

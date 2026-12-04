@@ -46,7 +46,7 @@ PCIE_GBS_PER_LANE = {'2.5': 0.25, '5.0': 0.5, '8.0': 0.985, '16.0': 1.969, '32.0
 PCIE_WIDE_GBS = 36.0
 SPIN_US = 0
 ISA_NAMES = ('plain', 'avx2', 'avx512')
-ACTIVATIONS = ('plain', 'deepseek_v41')
+ACTIVATIONS = ('plain', 'deepseek_v41', 'geglu')
 PRIORITIES = ('idle', 'nice', 'normal', 'wake')
 CPU_EXPERTS = ('off', 'on', 'auto')
 
@@ -356,9 +356,23 @@ def fp8_roundtrip(a):
     return (np.rint(q / step) * step * scale).astype(np.float32).reshape(np.shape(a))
 
 
+def activation_of(switch):
+    """Return the CPU expert activation style (`ACTIVATIONS`) for `switch`: `'deepseek_v41'` when
+    its activation weighs or is `DeepseekV41SwiGLU`, `'geglu'` for `GeGLU`, else `'plain'`."""
+    if getattr(switch, 'weighs', False):
+        return 'deepseek_v41'
+    act_name = type(getattr(switch, 'activation', None)).__name__
+    if act_name == 'DeepseekV41SwiGLU':
+        return 'deepseek_v41'
+    return 'geglu' if act_name == 'GeGLU' else 'plain'
+
+
 def activate(gate, up, limit=0.0, weight=1.0, activation='plain'):
-    """SwiGLU activation (`silu(gate) * up * weight`, clipped at `limit` when positive)."""
+    """SwiGLU (`silu(gate) * up * weight`, clipped at `limit` when positive) or GeGLU (`'geglu'`)."""
     gate, up = np.asarray(gate, np.float32), np.asarray(up, np.float32)
+    if activation == 'geglu':
+        inner = np.float32(np.sqrt(2 / np.pi)) * (gate + np.float32(0.044715) * (gate * gate * gate))
+        return (np.float32(0.5) * gate * (np.float32(1.0) + np.tanh(inner)) * up * np.float32(weight)).astype(np.float32)
     v41 = activation == 'deepseek_v41'
     if v41:
         gate, up = to_bf16(gate), to_bf16(up)

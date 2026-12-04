@@ -384,6 +384,8 @@ function renderPhases(R) {
   );
 }
 
+function toNow() { $('now').scrollIntoView({behavior: 'smooth', block: 'start'}); }
+
 function renderNow() {
   if (!MODEL) return;
   const fullModel = (MODEL.target && MODEL.state !== 'idle') ? MODEL.target : MODEL.model;
@@ -615,6 +617,7 @@ $('start-btn').addEventListener('click', async () => {
     wasBusy = true;
     $('start-msg').textContent = 'Loading model…';
     renderNow();
+    toNow();
     schedulePoll(800);
   } catch (e) {
     $('start-msg').className = 'note err';
@@ -1035,6 +1038,7 @@ $('request-threads-reload').addEventListener('click', async () => {
     $('request-threads-reload').hidden = true;
     msg.textContent = 'Loading again…';
     renderNow();
+    toNow();
     schedulePoll(800);
   } catch (e) { msg.textContent = `Not loaded: ${e.message}`; }
 });
@@ -1066,6 +1070,7 @@ async function pollOnce() {
       CATALOG = cat; PRESETS = pre;
       $('request-threads-msg').textContent = '';
       renderCatalog(); renderPresets(); renderConnect(conn);
+      toNow();
     }
     wasBusy = busyNow;
     renderNow();

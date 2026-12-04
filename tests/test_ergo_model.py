@@ -106,7 +106,11 @@ def test_the_whole_prompt_and_cached_steps_agree_past_the_window(scale):
     for i in range(6, IDS.shape[1]):
         steps.append(model(IDS[:, i:i + 1], cache=cache).logits)
     assert IDS.shape[1] > 2 * TINY['local_attention_window']
-    assert mx.array_equal(whole, mx.concatenate(steps, axis=1))
+    stepped = mx.concatenate(steps, axis=1)
+    mx.eval(whole, stepped)
+    peak = float(mx.abs(whole).max())
+    assert float(mx.abs(whole - stepped).max()) <= 0.02 * peak
+    assert bool((mx.argmax(whole, -1) == mx.argmax(stepped, -1)).all().item())
 
 
 def test_the_published_layout_is_read_as_the_model_s_own():

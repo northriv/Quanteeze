@@ -120,16 +120,18 @@ Web UI は上から順番に使っていきます。ブラウザの言語設定�
    ![Web UI：質問してみる（応答とトークン数・速度。思考の内容は折りたたみ）](docs/images/webui-try-prompt-ja.png)
 4. **メモリ・PLE・MTP・発熱**（Memory, PLE, MTP & heat）
    よく使う設定をワンクリックで切り替えられます。
-   - **メモリ確保枠**（Memory reserve）：**ゆったり** / **標準** / **エキスパート最大**（Most experts）
+   - **メモリ確保枠**（Memory reserve）：**ゆったり** / **標準** / **エキスパート最大**（Most for experts）
    - **メモリの固定**（Wired memory、macOS Metal のみ）：**オフ**（既定、生成中のみ固定） / **自動**（`QUANTEEZE_WIRED_GB=auto`：モデル読み込み時から Metal 推奨作業領域までワイヤード固定し、初回リクエスト前のメモリ圧縮を抑制。GPU アイドル時は約 30 秒で macOS が解放）
-   - **PLE n-gram 表**（PLE n-gram table）：**自動** / **SSD** / **Memory**
+   - **PLE n-gram 表**（PLE n-gram table）：**自動** / **SSD** / **メモリ**
    - **KV キャッシュ**（KV cache）：**bfloat16** / **8 ビット**（`QUANTEEZE_KV_BITS=8`：Qwen3.8 Flash-Next で約 0.53 倍、Qwen3.8-27B など通常 `KVCache` モデルで約 0.56 倍に省メモリ化）
-   - **MTP 投機デコード**（MTP speculative decoding）：**自動** / **オン（完全一致）** / **On (fast)** / **オフ**
+   - **MTP 投機デコード**（MTP speculative decoding）：**自動** / **オン（完全一致）** / **オン（高速）** / **オフ**
    - **下書き役（Drafter）**（Speculative drafter）：対応モデル選択時に **MTP ヘッド** / **DFlash2**（`QUANTEEZE_DRAFTER`）を切り替え、未保存の場合は **取得** ボタンからサイズ確認後にダウンロードできます（未取得・非対応時はモデル同梱ヘッドへ自動フォールバック）。
    - **発熱による減速**（Thermal throttle、macOS のみ）：**静か** / **標準** / **全速**
 
    ![Web UI：メモリ・PLE・MTP・発熱（既定のプリセット）](docs/images/webui-presets-ja.png)
-5. **アプリをつなぐ**（Connect an app）
+5. **同時に処理する要求**（Requests at once）
+   並列に処理するリクエストの上限数（`QUANTEEZE_REQUEST_THREADS`、既定 `1`）を設定・保存できます。
+6. **アプリをつなぐ**（Connect an app）
    OpenAI 互換 URL・Anthropic 互換 URL・Claude Code / Codex CLI 用コマンド・`curl` 例が表示され、**コピー**（Copy）ボタンでそのままコピーできます。
 
 **詳細設定 →**（Every setting →、`/quanteeze/settings`）には、すべての `QUANTEEZE_*` 変数がグループごとに、働き・既定値・サーバーが読むとき（起動時、モデルの読み込み時、リクエストごと）とともに並び、その場で設定できます（変更は `~/.quanteeze/settings.json` に保存されます）。**Model** のカードからは、再起動せずに別のモデルやエキスパートのビット数で読み込み直せます。このページは英語表示だけです。
@@ -264,7 +266,7 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 
 ### Linux（NVIDIA GPU）のクイックスタート
 
-Linux + NVIDIA GPU 環境でもそのまま動きます。MoE エキスパートが GPU の VRAM に入りきらない場合、Quanteeze は空いている**メインメモリ（ホスト RAM）**にエキスパートや PLE / Engram テーブル（PLE はピン留め対応）を自動キャッシュし（統合メモリ型 CUDA GPU や `/dev/shm` 上では重複確保を自動回避）、PCIe 経由で GPU に転送しながら推論できます。また `g++` が利用可能な AVX2 / AVX-512 ホストでは、`QUANTEEZE_CPU_EXPERTS=auto`（既定）により 1〜8 リクエスト同時デコード時のホスト RAM 常駐ミスを GPU 常駐エキスパートと並行して GPU と同一 NUMA ノードの CPU 側（`cpuset` 内での自動譲歩＋バッチジョブ時は通常優先度）で自動計算します。また SSD からのオンデマンド読み込みではロックフリー・GIL フリーな C++ `pread` リーダー（`QUANTEEZE_DEMAND_READ_NATIVE=auto`）が並列実行します。さらに複数の GPU がある場合は `QUANTEEZE_PARALLEL=auto` で `qwen4_exp`・`glm5_next`・`deepseek_v41` を自動的にレイヤー並列で分割配信します。
+Linux + NVIDIA GPU 環境（DGX Spark などの ARM64 / `aarch64` 統合メモリ構成を含む）でもそのまま動きます。MoE エキスパートが GPU の VRAM に入りきらない場合、Quanteeze は空いている**メインメモリ（ホスト RAM）**にエキスパートや PLE / Engram テーブル（PLE はピン留め対応）を自動キャッシュし（統合メモリ型 CUDA GPU や `/dev/shm` 上では重複確保を自動回避）、PCIe 経由で GPU に転送しながら推論できます。また `g++` が利用可能な x86-64 AVX2 / AVX-512 ホストでは、`QUANTEEZE_CPU_EXPERTS=auto`（既定）により 1〜8 リクエスト同時デコード時のホスト RAM 常駐ミスを GPU 常駐エキスパートと並行して GPU と同一 NUMA ノードの CPU 側（`cpuset` 内での自動譲歩＋バッチジョブ時は通常優先度）で自動計算します。また SSD からのオンデマンド読み込みではロックフリー・GIL フリーな C++ `pread` リーダー（`QUANTEEZE_DEMAND_READ_NATIVE=auto`）が並列実行します。さらに複数の GPU がある場合は `QUANTEEZE_PARALLEL=auto` で `qwen4_exp`・`glm5_next`・`deepseek_v41` を自動的にレイヤー並列で分割配信します。
 
 **1. 必要なもの**
 
@@ -309,7 +311,7 @@ uv run --extra cuda quanteeze --port 8765
 # .venv/bin/quanteeze --port 8765
 ```
 
-> **重要**：Linux で `uv run` や `uv sync` を使うときは、必ず `--extra cuda`（CUDA 13 なら `--extra cuda13`）を付けてください。`--extra` を付けずに `uv run quanteeze` を実行すると、`uv` が `mlx-cuda-12` などを環境から外してしまいます。`.venv/bin/quanteeze` で直接起動する場合はそのまま実行できます。
+> **重要**：Linux で `uv run` や `uv sync` を使うときは、必ず `--extra cuda`（CUDA 13 なら `--extra cuda13`）を付けてください。`--extra` を付けずに `uv run quanteeze` を実行すると、`uv` が `mlx-cuda-12` / `mlx-cuda-13` を環境から外してしまいます。`.venv/bin/quanteeze` で直接起動する場合はそのまま実行できます。
 
 **5. 手元の PC から Web UI を開く（SSH ポート転送）**
 
@@ -450,7 +452,7 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
 ### 日常運用で大切にしている設計方針
 
 - **専用形式への再パッキングや事前キャリブレーションが不要**：独自のディスク配置形式への変換やオフラインの共起プロファイリングを行わなくても、LM Studio や Hugging Face キャッシュにある標準の MLX `safetensors` や配布済みの `UD-IQ*` GGUF を**置いたまま・コピーなしで直接**読み込めます。数百 GB の重みを別形式で二重に保持する必要がなく、公開されたばかりのチェックポイントも取得してすぐに動かせます。
-- **ユニファイドメモリとディスクリート GPU の構造差に素直なメモリ階層**：CPU と GPU が同一物理メモリを共有する Apple Silicon（Unified Memory）ではホスト RAM への二重キャッシュを行わず Metal 推奨作業領域・ワイヤード制御・サーマル制御に合わせ、VRAM が独立した Linux + NVIDIA GPU ではホスト RAM キャッシュ・GPU 直結 NUMA ノードでの AVX2/AVX-512 CPU 並列計算（他プロセス負荷時の自動譲歩つき）・マルチ GPU 自動分割を組み合わせるなど、ハードウェアごとのメモリ構造に無理のない経路を自動で選びます。
+- **ユニファイドメモリとディスクリート GPU の構造差に素直なメモリ階層**：CPU と GPU が同一物理メモリを共有するユニファイドメモリ環境 — Apple Silicon（Metal 推奨作業領域・ワイヤード制御・サーマル制御に対応）および DGX Spark 等の ARM64 + CUDA 統合メモリ環境 — ではホスト RAM への二重キャッシュを自動で避け、VRAM が独立したディスクリート Linux + NVIDIA GPU ではホスト RAM キャッシュ・GPU 直結 NUMA ノードでの x86-64 AVX2/AVX-512 CPU 並列計算（他プロセス負荷時の自動譲歩つき）・マルチ GPU 自動分割を組み合わせるなど、ハードウェアごとのメモリ構造に無理のない経路を自動で選びます。
 - **画像を含む長いエージェント対話と再起動をまたぐ永続キャッシュ**：テキストだけでなく画像入力（Vision tower のオンデマンド `mmap` 読込を含む）をそのまま扱え、画像コンテンツハッシュ対応・AES-256-GCM 暗号化・伸長軸の差分チェイン保存を備えた永続プレフィックスキャッシュ（APC）や、プリフィル途中キャンセル時の既読トークン保存により、サーバー再起動後や十数万トークン規模の対話でも過去の文脈や画像を再計算しません。長文脈向けにフルアテンション層の 8-bit KV キャッシュ（`QUANTEEZE_KV_BITS=8`）と選択キーのみのスパースデコードも備えています。
 - **複数エージェントの同時リクエストを止めない並行調停**：形式検証済みロックフリー C++20 STM（[`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm)）によるスロット保護リースと、プロンプト処理／デコード間の GPU ターン調停（`QUANTEEZE_PROMPT_DECODE_TURNS`）により、コーディングエージェントが複数のサブエージェントを並走させても、長いプリフィルの裏で進行中のデコード応答を滑らかに返し続けます。
 - **速さのために数値の確かさを犠牲にしない実行時照合**：自作の Metal / CUDA カーネルや投機的デコード検証（`QUANTEEZE_MTP_EXACT=bits`・DSpark・DFlash2）は、実際のテンソル形状ごとに標準演算とビット単位（量子化 KV パスでは許容誤差内）で照合してから適用され、万一合わなければ自動で基準経路へフォールバックします。
@@ -474,10 +476,10 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
   - **PLE / Engram テーブル（`QUANTEEZE_NGRAM_SSD`）**：数十 GB 規模の Per-Layer Embedding や DeepSeek V4.1 Engram テーブルを `madvise(MADV_WILLNEED)`、マルチスレッド先読み、クロスレイヤー非同期プリフェッチ、または CUDA ピン留めホストメモリを用いて行単位で参照します。
   - **Vision tower・トークン埋め込み（`QUANTEEZE_VISION_SSD`、`QUANTEEZE_EMBED_SSD`）**：画像エンコード時だけ Vision ブロックを `mmap` で順次読み込み、非共有トークン埋め込みも行単位で `mmap` 参照することで、マルチモーダル機能を保ったまま 1〜1.5 GB のメモリをエキスパート用に空けます。
 - **ビット単位で一致検証済みの Metal / CUDA 専用カーネル**
-  - マルチトークン検証 QMV（`verify_qmv`）、単一パス・ルーティングエキスパートカーネル（`expert_qmv`（Affine / MXFP4）・`cuda_experts`（Affine / MXFP4））、GGUF 直接実行カーネル（`gguf_qmv`、Metal/CUDA 両対応）および Metal K-quant / IQ2_XS カーネル（`kquant_qmv`）を搭載。
-  - Hyper-connection / Sinkhorn / FP8（`hyper`、`glm_hyper`、`cuda_v41`）、Metal 畳み込み窓スライド付き Linear Attention / Gated Delta Rule（`linear_attn`、`glm_linear_attn`）、デコードおよび 2〜8 トークン verify 用の Metal 単一カーネルルーター・重み付き和カーネル（`metal_router`）と各ルーター（`sigmoid_router`・`cuda_router`）、疎アテンションインデクサ（`glm_indexer`、`cuda_attn`）、LM ヘッド（`cuda_head`）、さらにホスト側の辞書直接参照・テンプレートキャッシュ（`expert_qmv._plan`・`linear_attn._in_proj`）とバックエンド別 `async_eval` 粒度（`QUANTEEZE_EVAL_LAYERS=auto`：Metal `4` / CUDA `12`）を組み合わせ、各テンソル形状ごとに標準 MLX とビット一致検証してから適用します。
-- **MTP & DSpark 投機的デコーディング（`QUANTEEZE_MTP`）**
-  - チェックポイント付属の MTP ヘッドや DeepSeek V4.1 の信頼度ゲート付き DSpark ヘッドで複数トークンを先読みし、1 トークンずつのデコードとビット一致する `QUANTEEZE_MTP_EXACT=bits`、またはより高速な `distribution` モードで検証します。
+  - マルチトークン検証 QMV（`verify_qmv`）、単一パス・ルーティングエキスパートカーネル（`expert_qmv`（Affine / MXFP4）・`cuda_experts`（Affine / MXFP4））、GGUF 直接実行カーネル（`gguf_qmv`、Metal / CUDA 両対応。CUDA では均一な `q2_k` / `q3_k` / `iq2_xs` も `expert_qmv._raw_blocks` 経由で生ブロックのまま直接実行）および Metal K-quant / IQ2_XS カーネル（`kquant_qmv`）を搭載。
+  - Hyper-connection / Sinkhorn / FP8（`hyper`、`glm_hyper`、`cuda_v41`）、Metal 畳み込み窓スライド付き Linear Attention / Gated Delta Rule（`linear_attn`、`glm_linear_attn`）、デコードおよび 2〜8 トークン verify 用の Metal 単一カーネルルーター・重み付き和カーネル（`metal_router`）と各ルーター（`sigmoid_router`・`cuda_router`）、疎アテンションインデクサ（`glm_indexer`、`cuda_attn`）、LM ヘッド（`cuda_head`）、さらにホスト側の辞書直接参照・テンプレートキャッシュ（`expert_qmv._plan`・`linear_attn._in_proj`）とバックエンド別 `async_eval` 粒度（`QUANTEEZE_EVAL_LAYERS=auto`：Flash-Next は Metal `4` / CUDA `12`、DeepSeek V4.1 on Metal の最大 8 トークンパスは `1`）を組み合わせ、各テンソル形状ごとに標準 MLX とビット一致検証してから適用します。
+- **MTP・DSpark・DFlash2 投機的デコーディング（`QUANTEEZE_MTP`、`QUANTEEZE_DRAFTER`）**
+  - チェックポイント付属の MTP ヘッド、DeepSeek V4.1 の信頼度ゲート付き DSpark ヘッド、または外部ブロック拡散ドラフター（DFlash2）で複数トークンを先読みし、1 トークンずつのデコードとビット一致する `QUANTEEZE_MTP_EXACT=bits`、またはより高速な `distribution` モードで検証します。構造化出力（`response_format`）リクエストはドラフター有効時でも自動で通常デコード経路で処理されます。
 - **マルチ GPU レイヤー並列（`QUANTEEZE_PARALLEL`）**
   - 単一 GPU に収まらないチェックポイント（`qwen4_exp`・`glm5_next`・`deepseek_v41`）を、`QUANTEEZE_BITS` や `--experts-gguf` のサイズ縮減および実際の GPU 空き VRAM に応じて複数 GPU へ自動でレイヤー分割します（`QUANTEEZE_PARALLEL=auto`）。
 - **省 RSS・ロックフリー 4 階層ホストプールアロケータ（[`kamepoolalloc`](https://github.com/northriv/kamepoolalloc)、`QUANTEEZE_ALLOCATOR=auto`）**
@@ -485,7 +487,7 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
   - **4 階層設計**：スレッドごとのバケット群（`1 B .. 32 KiB`）・専用チャンク（`32 KiB .. 4 MiB`）・L1/L2 リサイクルキャッシュ付き大規模 `mmap`（`4 .. 32 MiB`）・超大規模 `mmap`（`> 32 MiB`）を一つの解放パスで扱い、`kamestm` と共通の `atomic_smart_ptr.h` により終了スレッドの孤立チャンクもロックフリー回収します。
   - オンデマンド L1 バンド開通・ページ単位の遅延プレフィルにより未接触ページの RSS 上昇を抑え、SSD 読み込み用の一時スライスバッファを再利用して `mmap`/`munmap` のオーバーヘッドを削減し、モデル切り替えやメモリ回収時に自動でトリムします。
 - **運用・実行ガード機構**
-  - MLX コマンドバッファサイズ（`MLX_MAX_OPS_PER_BUFFER`、`MLX_MAX_MB_PER_BUFFER`）および NVIDIA GPU ごとの CUDA Graph / PTX キャッシュ（`MLX_PTX_CACHE_DIR`）の自動設定、macOS Metal ワイヤードメモリ固定（`QUANTEEZE_WIRED_GB`）、メモリ上限キーパー（`QUANTEEZE_KEEP_GB`）、CUDA 未使用プール解放（`QUANTEEZE_GPU_FREE_GB`）、メモリ残量を考慮したバッチ受入制御（`QUANTEEZE_ADMIT_SHARE`、`QUANTEEZE_ADMIT_AHEAD`）、AES-256-GCM 暗号化プレフィックスキャッシュ（`QUANTEEZE_APC_ENCRYPT`）、macOS 発熱スロットリング（`QUANTEEZE_THROTTLE_AT`）、繰り返しループ停止（`QUANTEEZE_LOOPS`）、DSML ツール呼び出し検証と自動再試行（`QUANTEEZE_REASK`）。
+  - MLX コマンドバッファサイズ（`MLX_MAX_OPS_PER_BUFFER`、`MLX_MAX_MB_PER_BUFFER`）および NVIDIA GPU ごとの CUDA Graph / PTX キャッシュ（`MLX_PTX_CACHE_DIR`）と NVRTC プリコンパイル済みヘッダ（`QUANTEEZE_NVRTC_PCH`）の自動設定、macOS Metal ワイヤードメモリ固定（`QUANTEEZE_WIRED_GB`）、メモリ上限キーパー（`QUANTEEZE_KEEP_GB`）、CUDA 未使用プール解放（`QUANTEEZE_GPU_FREE_GB`）、メモリ残量を考慮したバッチ受入制御（`QUANTEEZE_ADMIT_SHARE`、`QUANTEEZE_ADMIT_AHEAD`）、AES-256-GCM 暗号化プレフィックスキャッシュ（`QUANTEEZE_APC_ENCRYPT`）、macOS 発熱スロットリング（`QUANTEEZE_THROTTLE_AT`）、繰り返しループ停止（`QUANTEEZE_LOOPS`）、DSML ツール呼び出し検証と自動再試行（`QUANTEEZE_REASK`）。
 
 ---
 
@@ -568,9 +570,9 @@ uv run python -m quanteeze.variables --markdown
 | 変数 | 既定値 | 説明 |
 |---|---|---|
 | `QUANTEEZE_MTP` | `auto` | MTP / DSpark 投機的デコーディング（`auto` / `on` / `off` / `dflash2`）。 |
-| `QUANTEEZE_DRAFTER` | `unset` | 外部ドラフトモデル（`dflash2`、リポジトリ名、またはディレクトリパス）。未取得や非対応時はモデル同梱 MTP ヘッドへ自動フォールバック。 |
+| `QUANTEEZE_DRAFTER` | 未設定 | 外部ドラフトモデル（`dflash2`、リポジトリ名、またはディレクトリパス）。未取得や非対応時はモデル同梱 MTP ヘッドへ自動フォールバック。 |
 | `QUANTEEZE_MTP_BITS` | `auto` | MTP ドラフトヘッド内エキスパートの均一ビット幅（`auto`: `qwen4_exp` は 4・ほかは 2、数値指定、または `off` で元精度）。 |
-| `QUANTEEZE_EVAL_LAYERS` | `auto` | 単一トークンデコード時に `mx.async_eval` へまとめて渡す層数（`auto`: Apple Silicon / Metal で `4`・CUDA グラフ維持のため CUDA で `12`。正の整数で上書き、`1` で 1 層ずつ）。 |
+| `QUANTEEZE_EVAL_LAYERS` | `auto` | 単一トークンデコード時に `mx.async_eval` へまとめて渡す層数（`auto`: Flash-Next は Apple Silicon / Metal で `4`・CUDA グラフ維持のため CUDA で `12`、DeepSeek V4.1 on Metal の最大 8 トークンパスは `1`。正の整数で上書き、`1` で 1 層ずつ）。 |
 | `QUANTEEZE_METAL_ROUTER` | `on` | Metal 上で 1 トークンデコードおよび 2〜8 トークン verify パスの softmax＋top-k ルーティングと重み付き和＋共有エキスパート加算を各 1 カーネルで実行（`quanteeze.metal_router`、形状別ビット一致検証済み、`on` / `off`）。 |
 | `QUANTEEZE_EXPERT_QMV_VERIFY_FUSED` | `on` | 均一 MoE 層の speculative verify パスをデコード用 2 カーネル融合パス（`expert_qmv.fused`）で実行（`on` / `off`）。 |
 | `QUANTEEZE_MTP_EXACT` | `bits` | 検証モード：`bits`（1 トークンデコードとビット完全一致）または `distribution`（高速な一括検証）。 |
@@ -578,6 +580,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_PARALLEL` | `auto` | マルチ GPU レイヤー並列（`auto` / `layers` / `off`）。 |
 | `QUANTEEZE_GPUS` | `auto` | `QUANTEEZE_PARALLEL` 使用時の GPU 数（`auto` ですべて）。 |
 | `QUANTEEZE_LOOPS` | `on` | 繰り返しループに陥った生成を自動検出して停止する。 |
+| `QUANTEEZE_RESPONSES_IN_PLACE` | `on` | `/v1/responses` のメッセージ順序をクライアント指定のまま維持し、会話途中の system / developer メッセージを user メッセージとしてその場に残すことで APC プレフィックス無効化を防ぎ、ツール呼び出し項目を直前の assistant ターンへ統合する（`off`：標準 `mlx-vlm`。Chat Completions・Anthropic Messages には影響しない）。 |
 | `QUANTEEZE_REASK` | `2` | DSML ツール呼び出しが不正な場合に `temperature=1.0` で自動再試行する回数。 |
 | `QUANTEEZE_CONTROL_TOKEN` | 自動生成 | Web UI / 管理 API 用トークン（既定は `~/.quanteeze/control-token` を使用、設定保存先は `QUANTEEZE_SETTINGS` の `~/.quanteeze/settings.json`）。 |
 | `QUANTEEZE_REQUEST_THREADS` | `1` | リクエストごとに専用ワーカー＋独立 MLX ストリームで並行実行する最大スレッド数（`QUANTEEZE_REQUEST_THREADS_ANY` / `QUANTEEZE_REQUEST_THREADS_DRAFT_TOGETHER` で細部制御）。 |

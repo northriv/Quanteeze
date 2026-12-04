@@ -7,7 +7,7 @@ from .. import expert_qmv
 
 PROJECTIONS = ('gate_proj', 'up_proj', 'down_proj')
 USUAL = (('mlp', 'switch_mlp'), ('ffn', 'switch_mlp'), ('block_sparse_moe', 'switch_mlp'),
-         ('feed_forward', 'switch_mlp'), ('mlp', 'experts'))
+         ('feed_forward', 'switch_mlp'), ('mlp', 'experts'), ('experts', 'switch_glu'))
 
 
 @dataclass(frozen=True)

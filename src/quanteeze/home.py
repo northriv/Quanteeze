@@ -582,7 +582,7 @@ def uniform_bytes(path):
     `UNIFORM_CHOICES` (least squares at 1-8 bits, `'mxfp4'`, plus standard ggml `q3_k`, `q2_k`, `iq2_xs`)."""
     from . import requant
     reader = requant.Flat(path, 2)
-    weights = 0
+    proj_weights = {}
     stock_bits = None
     for layer in range(_decoder_layers(reader.path) or 0):
         for p in ('gate_proj', 'up_proj', 'down_proj'):
@@ -591,8 +591,23 @@ def uniform_bytes(path):
                 b = reader._quantization(layer, p)[2] or (ITEMSIZE.get(dtype, 2) * 8)
                 if stock_bits is None:
                     stock_bits = b
-                weights += int(np.prod(shape)) * ITEMSIZE.get(dtype, 1) * 8 // b
-    return {b: fitting.quantized_bytes(weights, b) for b in UNIFORM_CHOICES}, stock_bits
+                w = int(np.prod(shape)) * ITEMSIZE.get(dtype, 1) * 8 // b
+                in_dims = shape[-1] * ITEMSIZE.get(dtype, 1) * 8 // b if len(shape) == 3 else None
+                proj_weights[in_dims] = proj_weights.get(in_dims, 0) + w
+    out = {}
+    for choice in UNIFORM_CHOICES:
+        total = 0
+        for in_dims, w in proj_weights.items():
+            if in_dims is None:
+                total += fitting.quantized_bytes(w, choice)
+            else:
+                eff_b, eff_gs, eff_mode = requant.effective_format(choice, in_dims)
+                total += fitting.quantized_bytes(
+                    w, eff_mode if eff_mode in requant.UNIFORM_MODES else eff_b,
+                    group=eff_gs if eff_mode == 'affine' else None,
+                )
+        out[choice] = total
+    return out, stock_bits
 
 
 def uniform_gb(path):

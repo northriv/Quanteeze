@@ -475,3 +475,55 @@ def test_load_sample_ignores_self_psi_when_others_calm():
     ticks['total'] = (1018, 10400)
     now[0] += ce.CALM_S + 0.1
     assert load.sample() == 4
+
+
+def test_geglu_activation_matches_mlx_vlm():
+    from mlx_vlm.models.gemma4.language import GeGLU, geglu
+
+    rng = np.random.default_rng(701)
+    gate = rng.normal(0, 2.0, 256).astype(np.float32)
+    up = rng.normal(0, 2.0, 256).astype(np.float32)
+    want = np.array(geglu(mx.array(gate), mx.array(up)), np.float32)
+
+    for w in (1.0, 0.73):
+        got_py = ce.activate(gate, up, limit=5.0, weight=w, activation='geglu')
+        got_cpp = np.empty_like(gate)
+        ce.lib().qz_activate(
+            ce._fptr(gate), ce._fptr(up), ce._fptr(got_cpp),
+            gate.size, ce.ctypes.c_float(5.0), ce.ctypes.c_float(w),
+            ce.ACTIVATIONS.index('geglu'),
+        )
+        assert _close(got_py, want * np.float32(w), 1e-6)
+        assert _close(got_cpp, want * np.float32(w), 1e-6)
+        assert _close(got_cpp, got_py, 1e-6)
+
+
+def test_activation_of_identifies_styles():
+    from types import SimpleNamespace
+    from mlx_lm.models.switch_layers import SwiGLU
+    from mlx_vlm.models.gemma4.language import GeGLU
+
+    assert ce.activation_of(SimpleNamespace(activation=GeGLU())) == 'geglu'
+    assert ce.activation_of(SimpleNamespace(activation=SwiGLU())) == 'plain'
+    assert ce.activation_of(SimpleNamespace(activation=GeGLU(), weighs=True)) == 'deepseek_v41'
+
+
+def test_geglu_expert_pool_and_reference(monkeypatch):
+    monkeypatch.setattr(ce, '_STATE', {'checked': 0, 'failed': None})
+    D, I = 256, 192
+    expert, mlx = _expert(
+        [_affine(I, D, 4, 64, 21), _affine(I, D, 4, 64, 22), _affine(D, I, 4, 64, 23)],
+        limit=5.0, weight=0.65, activation='geglu',
+    )
+    x = np.random.default_rng(702).normal(size=D).astype(np.float32)
+    ref = ce.native_reference(expert, x, 5.0, 0.65, activation='geglu', q8=False)
+    want = mlx(x)
+    assert _close(ref, want, 1e-3)
+    pool = ce.Pool(2, q8=False)
+    try:
+        got = pool.expert(expert, x, 5.0, 0.65, activation='geglu')
+        assert got is not None and got.shape == (D,)
+        assert _close(got, want, 1e-3)
+        assert _close(got, ref, 1e-3)
+    finally:
+        pool.close()

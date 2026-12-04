@@ -47,23 +47,39 @@ def _norm_bits(bits):
     return int(bits)
 
 
+SMALLER_GROUPS = (64, 32)             # MLX affine group sizes below GROUP_SIZE when n_in is not divisible
+
+
+def group_for(n_in, group_size=GROUP_SIZE):
+    """Largest MLX affine group size <= `group_size` that divides `n_in` (e.g. 64 for Gemma 4's
+    704-input `down_proj` when `group_size=128`). Raises `ValueError` if none divides `n_in`."""
+    group_size, n_in = int(group_size), int(n_in)
+    if n_in % group_size == 0:
+        return group_size
+    for smaller in SMALLER_GROUPS:
+        if smaller < group_size and n_in % smaller == 0:
+            return smaller
+    raise ValueError(
+        f'a projection of {n_in} inputs: no group of {group_size} or under ({SMALLER_GROUPS}) divides them'
+    )
+
+
 def effective_format(bits, in_dims, group_size=None):
     """Return `(int_bits, group_size, mode)` for uniform quantization spec `bits` on rows of width `in_dims`."""
     b = _norm_bits(bits)
     if b == 'mxfp4':
         if in_dims % 32 == 0:
             return 4, 32, 'mxfp4'
-        return 4, 64, 'affine'
+        return 4, group_for(in_dims, 64), 'affine'
     if b in GGML_MODES:
         from . import ggml_quants
         fb = ggml_quants.FORMAT_BITS[b]
         if in_dims % 256 == 0:
             return fb, 256, b
-        gs = GROUP_SIZE if in_dims % GROUP_SIZE == 0 else 64
-        return fb, gs, 'affine'
+        return fb, group_for(in_dims, GROUP_SIZE), 'affine'
     from . import fitting
     gs = fitting.group_size(b) if group_size is None else int(group_size)
-    return b, gs, 'affine'
+    return b, group_for(in_dims, gs), 'affine'
 
 
 def source(path, bits, group_size=GROUP_SIZE):
@@ -338,6 +354,7 @@ def quantize(w, bits, group_size=GROUP_SIZE, iterations=ITERATIONS):
         fb, fgs, _ = effective_format(b, w.shape[-1])
         return quantize(w, fb, fgs, iterations)
     bits = int(b)
+    group_size = group_for(w.shape[-1], group_size)
     if group_size % 32 == 0 and not mx.metal.is_available() and _cuda():
         if _cuda_kernel is None:
             from . import cuda_kernels

@@ -432,10 +432,12 @@ static int project(const Proj& p, const float* x, const float* xsum, float* y, i
                      static_cast<const uint16_t*>(p.bi), p.cols, p.bits, p.group, x, xsum, y, r0, r1, isa);
 }
 
-// Between projections: SwiGLU (gate <= limit, |up| <= limit when limit > 0) * router weight.
+// Between projections: SwiGLU (gate <= limit, |up| <= limit when limit > 0) * router weight, or GeGLU.
 // ACTIVATION_PLAIN operates in float32 throughout; ACTIVATION_DEEPSEEK_V41 rounds gate, up, and the weighted product
 // via bf16 and block-32 E4M3/UE8M0 FP8 roundtrip (matching DeepseekV41SwiGLU on GPU), with bf16 output rounding.
-enum { ACTIVATION_PLAIN = 0, ACTIVATION_DEEPSEEK_V41 = 1 };
+// ACTIVATION_GEGLU computes Gemma 4's gelu_approx(gate) * up * weight in float32 using MLX's tanh approximation;
+// `limit` is unused.
+enum { ACTIVATION_PLAIN = 0, ACTIVATION_DEEPSEEK_V41 = 1, ACTIVATION_GEGLU = 2 };
 
 static inline float as_float(uint32_t bits) {
     float out;
@@ -472,6 +474,14 @@ static void fp8_roundtrip(float* v, int n) {
 }
 
 static void activate(const float* g, const float* u, float* h, int n, float limit, float weight, int style) {
+    if (style == ACTIVATION_GEGLU) {
+        const float c = 0.7978845608028654f;  // sqrt(2 / pi)
+        for (int i = 0; i < n; ++i) {
+            const float a = g[i];
+            h[i] = 0.5f * a * (1.0f + std::tanh(c * (a + 0.044715f * (a * a * a)))) * u[i] * weight;
+        }
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         float a = g[i], b = u[i];
         if (style == ACTIVATION_DEEPSEEK_V41) {

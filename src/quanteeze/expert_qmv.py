@@ -604,10 +604,12 @@ def _proj_attr(proj, name):
 
 def fusable(switch, x):
     """Whether `fused()` computes this step: one-token decode or multi-token verify (`VERIFY[0]`),
-    with affine `gate_proj`, `up_proj`, and `down_proj` with `bits in (1, 2, 4, 8)`."""
+    with `SwiGLU` and affine `gate_proj`, `up_proj`, and `down_proj` with `bits in (1, 2, 4, 8)`."""
     gp, up, dp = _projs(switch)
     projs = (gp, up, dp)
+    act = switch['activation'] if isinstance(switch, dict) and 'activation' in switch else getattr(switch, 'activation', None)
     return ((x.shape[1] == 1 or VERIFY[0]) and verify_qmv.helpers() is not None
+            and type(act).__name__ == 'SwiGLU'
             and len({(getattr(p, 'bits', None), getattr(p, 'group_size', None)) for p in projs}) == 1
             and getattr(gp, 'bits', None) in (1, 2, 4, 8)
             and all(getattr(p, 'mode', 'affine') == 'affine' for p in projs)
@@ -669,12 +671,18 @@ def eligible(switch, x, indices):
             and ((x.shape[0] == 1 and 1 <= x.shape[1] <= verify_qmv.MAX_TOKENS)
                  or (x.shape[1] == 1 and 1 <= x.shape[0] <= verify_qmv.MAX_TOKENS))):
         return False
-    gp = switch['gate_proj'] if isinstance(switch, dict) and 'gate_proj' in switch else switch.gate_proj
+    gp = switch['gate_proj'] if isinstance(switch, dict) and 'gate_proj' in switch else getattr(switch, 'gate_proj', None)
+    if gp is None:
+        return False
+    dp = switch['down_proj'] if isinstance(switch, dict) and 'down_proj' in switch else switch.down_proj
+    act_obj = switch['activation'] if isinstance(switch, dict) and 'activation' in switch else getattr(switch, 'activation', None)
     bits = getattr(gp, 'bits', None)
     gs = getattr(gp, 'group_size', None)
+    dgs = getattr(dp, 'group_size', None)
     mode = getattr(gp, 'mode', 'affine')
+    act = type(act_obj).__name__
     gw = _proj_attr(gp, 'weight')
-    stamp = (bits, gs, mode, id(gw), x.dtype, x.shape[-1])
+    stamp = (bits, gs, dgs, mode, act, id(gw), x.dtype, x.shape[-1])
     kept = switch.__dict__.get('_expert_qmv')
     if kept is None or kept[0] != stamp:
         d = x.shape[-1]
@@ -687,16 +695,24 @@ def eligible(switch, x, indices):
                 if pw.ndim != 3 or not applies(p, pw.shape[-1] * 32 // p.bits) or (p_mode == 'affine' and ps.dtype != x.dtype):
                     ok = False
                     break
-        kept = (stamp, ok, (int(bits or 0), int(gs or 0), mode))
+        kept = (stamp, ok, (int(bits or 0), int(gs or 0), int(dgs or 0), mode, act))
         object.__setattr__(switch, '_expert_qmv', kept)
     return kept[1]
 
 
 def key(switch, x, indices, weighed=False):
     kept = switch.__dict__.get('_expert_qmv')
-    info = kept[2] if kept else (int(getattr(switch.gate_proj, 'bits', 0)),
-                                 int(getattr(switch.gate_proj, 'group_size', 0)),
-                                 getattr(switch.gate_proj, 'mode', 'affine'))
+    if kept:
+        info = kept[2]
+    else:
+        gp = switch['gate_proj'] if isinstance(switch, dict) and 'gate_proj' in switch else getattr(switch, 'gate_proj', None)
+        dp = switch['down_proj'] if isinstance(switch, dict) and 'down_proj' in switch else getattr(switch, 'down_proj', None)
+        act_obj = switch['activation'] if isinstance(switch, dict) and 'activation' in switch else getattr(switch, 'activation', None)
+        info = (int(getattr(gp, 'bits', 0) if gp is not None else 0),
+                int(getattr(gp, 'group_size', 0) if gp is not None else 0),
+                int(getattr(dp, 'group_size', 0) if dp is not None else 0),
+                getattr(gp, 'mode', 'affine') if gp is not None else 'affine',
+                type(act_obj).__name__)
     t_key = x.shape[1] if x.shape[0] == 1 else (x.shape[0], x.shape[1])
     return (t_key, indices.shape[-1], x.shape[-1], x.dtype, info, weighed)
 

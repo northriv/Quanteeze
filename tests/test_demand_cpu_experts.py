@@ -482,3 +482,64 @@ def test_demand_cpu_offload_byte_packed_i8_mxfp4_safetensors(tmp_path, monkeypat
         if dem is not None:
             dem.close()
         q2_experts.let_go(ckpt.path)
+
+
+def test_geglu_server_and_demand_cpu_registration(tmp_path, monkeypatch):
+    from mlx_vlm.models.gemma4.language import GeGLU
+
+    monkeypatch.setattr(ce, '_STATE', {'checked': ce.CHECKS, 'failed': None})
+    monkeypatch.setenv('QUANTEEZE_CPU_EXPERTS', 'on')
+    monkeypatch.setenv('QUANTEEZE_CPU_THREADS', '2')
+    monkeypatch.setenv('QUANTEEZE_CPU_PRIORITY', 'normal')
+    monkeypatch.setattr(cuda_kernels, 'available', lambda: False)
+
+    rng = np.random.default_rng(606)
+    tensors, specs = _make_arrays_and_tensors(rng, 'affine', num_layers=1)
+    spec = specs[0]
+    x = rng.normal(0, 1, HIDDEN).astype(np.float32)
+    slots = np.array([2, 7], np.int32)
+    weights = np.array([0.4, 0.6], np.float32)
+
+    pool = ce.Pool(2, priority='normal')
+    server = ce.Server(pool, [0], HIDDEN, pinned=False)
+    try:
+        server.add(0, spec, 0.0, 'geglu')
+        server.start()
+        b = server.box[0]
+        b[ce.SERVE_HEAD:ce.SERVE_HEAD + HIDDEN].view(np.float32)[:] = x
+        b[1] = len(slots)
+        b[2:2 + len(slots)] = slots
+        b[2 + ce.SERVE_MMAX:2 + ce.SERVE_MMAX + len(slots)].view(np.float32)[:] = weights
+        stamp = int(b[0]) + 1
+        b[0] = stamp
+        assert _poll_answer(server.ans[0], stamp)
+        ans_out = server.ans[0, ce.SERVE_HEAD:].view(np.float32).reshape(ce.SERVE_MMAX, HIDDEN)[:len(slots)].copy()
+        want = np.stack([
+            ce.native_reference(
+                ce.layer_expert(spec, int(slot)), x, 0.0, float(w), 'geglu',
+                q8=pool.q8 and pool.isa >= 1,
+            )
+            for slot, w in zip(slots, weights)
+        ], axis=0)
+        assert np.abs(ans_out - want).max() <= 1e-2 * max(float(np.abs(want).max()), 1e-6)
+    finally:
+        server.close()
+        pool.close()
+
+    # Demand._cpu_layer accepts GeGLU SwitchGLU and registers activation='geglu'
+    m = _build_model(tensors, 'affine', num_layers=1)
+    m.layers[0].mlp.switch_mlp.activation = GeGLU()
+    (tmp_path / 'config.json').write_text('{}', encoding='utf-8')
+    mx.save_safetensors(str(tmp_path / 'model.safetensors'), tensors)
+    ckpt = q2_experts.Checkpoint(tmp_path)
+    held = q2_experts.hold(ckpt, budget=10**9, workers=2, by_rows=True)
+    dem = None
+    try:
+        held.wait()
+        dem = demand.Demand(m, ckpt, budget_bytes=1, workers=2)
+        assert dem._cpu_layer(0, dem.switches[0], HIDDEN, held) is True
+        assert dem._cpu.specs[0][2] == 'geglu'
+    finally:
+        if dem is not None:
+            dem.close()
+        q2_experts.let_go(ckpt.path)

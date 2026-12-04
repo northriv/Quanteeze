@@ -120,7 +120,7 @@ Work through the UI from top to bottom (switch between **English / 日本語** i
    ![Browser UI: Try a prompt, a reply with its token count and speed, its thinking folded](docs/images/webui-try-prompt.png)
 4. **Memory, PLE, MTP & heat**
    One-click presets for common runtime controls:
-   - **Memory reserve**: Comfortable / Standard / Most experts
+   - **Memory reserve**: Roomy / Standard / Most for experts
    - **Wired memory** (macOS Metal only): **Off** (default; wired only while generating) / **Auto** (`QUANTEEZE_WIRED_GB=auto`: wires up to Metal's recommended working set from load onward to prevent pre-first-request macOS memory compression; macOS releases it automatically after ~30 s of GPU idle)
    - **PLE n-gram table**: Auto / SSD / Memory
    - **KV cache**: **bfloat16** / **8 bits** (`QUANTEEZE_KV_BITS=8` on Qwen3.8 Flash-Next at ~0.53x memory and plain-`KVCache` models such as Qwen3.8-27B at ~0.56x memory)
@@ -129,7 +129,9 @@ Work through the UI from top to bottom (switch between **English / 日本語** i
    - **Thermal throttle** (macOS only): Quiet / Standard / Full speed
 
    ![Browser UI: Memory, PLE, MTP & heat, the presets with their defaults](docs/images/webui-presets.png)
-5. **Connect an app**
+5. **Requests at once**
+   Set the maximum number of concurrent requests served in parallel (`QUANTEEZE_REQUEST_THREADS`, default `1`) and save/reload when needed.
+6. **Connect an app**
    Ready-to-copy OpenAI / Anthropic base URLs, Claude Code & Codex CLI launch commands, and `curl` snippets.
 
 **Every setting →** (`/quanteeze/settings`) lists every `QUANTEEZE_*` variable by group with what it does, its default, and when the server reads it (at start, at a load, or per request); a change is saved to `~/.quanteeze/settings.json`. Its **Model** card loads another model or expert bit width without a restart.
@@ -264,7 +266,7 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 
 ### Quick Start (Linux / NVIDIA GPU)
 
-Quanteeze runs natively on Linux with NVIDIA GPUs. When MoE experts exceed GPU VRAM, Quanteeze automatically caches experts and PLE / Engram tables (with pinned host memory for PLE/Engram) in **host RAM** (skipping redundant copies on integrated CUDA GPUs or `/dev/shm`) and streams misses over PCIe. On AVX2 / AVX-512 hosts with `g++`, `QUANTEEZE_CPU_EXPERTS=auto` (default) computes host-RAM decode misses (`B=1..8`) on NUMA-local physical CPU cores in parallel with GPU-resident experts — automatically yielding when other processes use the cpuset and running at normal priority inside batch schedulers. Lock-free GIL-free C++ `pread` workers (`QUANTEEZE_DEMAND_READ_NATIVE=auto`) parallelize SSD reads, and `QUANTEEZE_PARALLEL=auto` splits `qwen4_exp`, `glm5_next`, and `deepseek_v41` across multiple GPUs by layer.
+Quanteeze runs natively on Linux with NVIDIA GPUs (including ARM64 / `aarch64` unified-memory systems such as DGX Spark). When MoE experts exceed GPU VRAM, Quanteeze automatically caches experts and PLE / Engram tables (with pinned host memory for PLE/Engram) in **host RAM** (skipping redundant copies on unified-memory / integrated CUDA GPUs or `/dev/shm`) and streams misses over PCIe. On x86-64 AVX2 / AVX-512 hosts with `g++`, `QUANTEEZE_CPU_EXPERTS=auto` (default) computes host-RAM decode misses (`B=1..8`) on NUMA-local physical CPU cores in parallel with GPU-resident experts — automatically yielding when other processes use the cpuset and running at normal priority inside batch schedulers. Lock-free GIL-free C++ `pread` workers (`QUANTEEZE_DEMAND_READ_NATIVE=auto`) parallelize SSD reads, and `QUANTEEZE_PARALLEL=auto` splits `qwen4_exp`, `glm5_next`, and `deepseek_v41` across multiple GPUs by layer.
 
 **1. Prerequisites**
 
@@ -309,7 +311,7 @@ uv run --extra cuda quanteeze --port 8765
 # .venv/bin/quanteeze --port 8765
 ```
 
-> **Important**: On Linux, always include `--extra cuda` (or `--extra cuda13`) when running `uv run` or `uv sync`; running bare `uv run quanteeze` causes `uv` to uninstall `mlx-cuda-12`. Invoking `.venv/bin/quanteeze` directly needs no extra flags.
+> **Important**: On Linux, always include `--extra cuda` (or `--extra cuda13`) when running `uv run` or `uv sync`; running bare `uv run quanteeze` causes `uv` to uninstall `mlx-cuda-12` / `mlx-cuda-13`. Invoking `.venv/bin/quanteeze` directly needs no extra flags.
 
 **5. Open the Browser UI via SSH Port Forwarding**
 
@@ -448,7 +450,7 @@ The before/after figures are paired runs (fixed, original, fixed, original) of t
 ### Design Principles for Everyday Serving
 
 - **No custom container repacking or offline calibration**: Standard MLX `safetensors` checkpoints (in LM Studio or Hugging Face's cache) and pre-distributed `UD-IQ*` GGUFs are served **in place without copying or repacking** into a custom disk container or running offline co-activation profiling — avoiding hundreds of gigabytes of duplicate files on disk and letting newly released checkpoints run immediately.
-- **Memory hierarchy faithful to both Unified Memory and discrete GPUs**: On Apple Silicon (Unified Memory), where CPU and GPU share one physical memory pool, Quanteeze avoids redundant host-RAM caching and aligns directly with Metal's recommended working set, wired-memory controls, and thermal throttling; on discrete Linux + NVIDIA GPUs, it automatically combines host-RAM expert/n-gram caching, NUMA-local AVX2/AVX-512 CPU expert co-execution (yielding automatically when other processes use the cpuset), and multi-GPU layer splitting.
+- **Memory hierarchy faithful to both Unified Memory and discrete GPUs**: On Unified Memory systems — Apple Silicon (with Metal's recommended working set, wired-memory controls, and thermal throttling) and unified-memory Linux + NVIDIA CUDA hosts such as ARM64 DGX Spark — Quanteeze avoids redundant host-RAM caching; on discrete Linux + NVIDIA GPUs, it automatically combines host-RAM expert/n-gram caching, NUMA-local x86-64 AVX2/AVX-512 CPU expert co-execution (yielding automatically when other processes use the cpuset), and multi-GPU layer splitting.
 - **Multimodal multi-turn sessions and persistent prefix caching across restarts**: Supports native image inputs (including on-demand `mmap` streaming of vision towers) together with image-content-hashed, AES-256-GCM-sealed, incremental-delta persistent prefix caches (APC) and partial-prefill checkpointing on cancellation — so even 100k+ token multi-turn agent sessions or server restarts never re-encode images or re-prefill prior context. Long-context sessions can also enable 8-bit full-attention KV caches (`QUANTEEZE_KV_BITS=8`) with sparse selected-key decoding.
 - **Non-blocking concurrency for multi-agent workloads**: Formally verified lock-free C++20 STM ([`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm)) pass-lease tracking and oldest-first GPU turn arbitration (`QUANTEEZE_PROMPT_DECODE_TURNS`) keep active decodes streaming smoothly when coding agents run multiple subagents concurrently, rather than stalling decodes behind long prompt prefills.
 - **Runtime numerical verification without silent accuracy trade-offs**: Custom Metal and CUDA kernels as well as speculative verification (`QUANTEEZE_MTP_EXACT=bits`, DSpark, and DFlash2) are verified on live tensor shapes bit-for-bit (or within tight tolerance for quantized KV attention) against reference MLX ops, falling back automatically if any shape diverges.
@@ -472,8 +474,8 @@ The before/after figures are paired runs (fixed, original, fixed, original) of t
   - **PLE / Engram tables (`QUANTEEZE_NGRAM_SSD`)**: stream tens of GB of Per-Layer Embeddings or DeepSeek V4.1 Engram tables row by row via `madvise(MADV_WILLNEED)`, multi-threaded read-ahead, cross-layer async prefetch, or pinned CUDA host memory.
   - **Vision tower & token embeddings (`QUANTEEZE_VISION_SSD`, `QUANTEEZE_EMBED_SSD`)**: stream vision blocks on demand via `mmap` only when encoding images and read untied token embeddings row by row via `mmap`, freeing ~1–1.5 GB for experts while retaining multimodal support.
 - **Bit-Verified Metal & CUDA Kernels**
-  - Multi-token verify QMV (`verify_qmv`), single-pass routed-expert kernels (`expert_qmv` and `cuda_experts` for Affine / MXFP4), direct GGUF kernels (`gguf_qmv` on Metal & CUDA), and Metal K-quant / IQ2_XS kernels (`kquant_qmv`).
-  - Fused Hyper-connections / Sinkhorn / FP8 (`hyper`, `glm_hyper`, `cuda_v41`), Linear Attention / Gated Delta Rule with Metal conv window sliding (`linear_attn`, `glm_linear_attn`), decode and 2–8-token verify-pass Metal router and MoE weighted-sum kernels (`metal_router`), alongside `sigmoid_router` and `cuda_router`, sparse-attention indexers (`glm_indexer`, `cuda_attn`), LM heads (`cuda_head`), and host-cached dict/template plans (`expert_qmv._plan`, `linear_attn._in_proj`) with platform-aware `async_eval` cadence (`QUANTEEZE_EVAL_LAYERS=auto`: `4` on Metal, `12` on CUDA), each verified bit-for-bit per shape against stock MLX before serving.
+  - Multi-token verify QMV (`verify_qmv`), single-pass routed-expert kernels (`expert_qmv` and `cuda_experts` for Affine / MXFP4), direct GGUF kernels (`gguf_qmv` on Metal & CUDA — also executing uniform `q2_k` / `q3_k` / `iq2_xs` raw blocks on CUDA via `expert_qmv._raw_blocks`), and Metal K-quant / IQ2_XS kernels (`kquant_qmv`).
+  - Fused Hyper-connections / Sinkhorn / FP8 (`hyper`, `glm_hyper`, `cuda_v41`), Linear Attention / Gated Delta Rule with Metal conv window sliding (`linear_attn`, `glm_linear_attn`), decode and 2–8-token verify-pass Metal router and MoE weighted-sum kernels (`metal_router`), alongside `sigmoid_router` and `cuda_router`, sparse-attention indexers (`glm_indexer`, `cuda_attn`), LM heads (`cuda_head`), and host-cached dict/template plans (`expert_qmv._plan`, `linear_attn._in_proj`) with platform-aware `async_eval` cadence (`QUANTEEZE_EVAL_LAYERS=auto`: `4` on Metal and `12` on CUDA for Flash-Next; `1` on Metal for DeepSeek V4.1 passes up to 8 tokens), each verified bit-for-bit per shape against stock MLX before serving.
 - **MTP, DSpark & DFlash2 Speculative Decoding (`QUANTEEZE_MTP`, `QUANTEEZE_DRAFTER`)**
   - Drafts multiple tokens ahead with bundled MTP heads, DeepSeek V4.1's confidence-gated DSpark head, or external DFlash2 block-diffusion drafters, verifying either bit-identically (`QUANTEEZE_MTP_EXACT=bits`) or in fast multi-token passes (`distribution`), while serving structured-output requests (`response_format`) undrafted alongside active drafters.
 - **Multi-GPU Layer Parallelism (`QUANTEEZE_PARALLEL`)**
@@ -567,7 +569,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_MTP` | `auto` | MTP / DSpark / DFlash2 speculative decoding (`auto` / `on` / `off` / `dflash2`). |
 | `QUANTEEZE_DRAFTER` | unset | External speculative drafter (`dflash2`, repo ID, or local path; falls back automatically to bundled MTP if unavailable). |
 | `QUANTEEZE_MTP_BITS` | `auto` | Uniform expert bit width inside MTP draft heads (`auto`: 4 for `qwen4_exp`, 2 otherwise; number; or `off`). |
-| `QUANTEEZE_EVAL_LAYERS` | `auto` | Layers handed per `mx.async_eval` batch during single-token decode (`auto`: `4` on Metal / Apple Silicon, `12` on CUDA to preserve CUDA graph batching; positive integer overrides, `1`: per-layer). |
+| `QUANTEEZE_EVAL_LAYERS` | `auto` | Layers handed per `mx.async_eval` batch during single-token decode (`auto`: `4` on Metal / Apple Silicon and `12` on CUDA for Flash-Next to preserve CUDA graph batching; `1` on Metal for DeepSeek V4.1 passes up to 8 tokens; positive integer overrides, `1`: per-layer). |
 | `QUANTEEZE_METAL_ROUTER` | `on` | Single-kernel Metal softmax + top-k routing and routed weighted-sum + shared-expert add for 1-token decode and 2–8-token verify passes (`quanteeze.metal_router`), verified bit-for-bit per shape before serving (`on` / `off`). |
 | `QUANTEEZE_EXPERT_QMV_VERIFY_FUSED` | `on` | Run speculative verify passes of uniform MoE layers through the fused two-kernel decode expert path (`on` / `off`). |
 | `QUANTEEZE_MTP_EXACT` | `bits` | Verification mode: `bits` (bit-identical to single-token decode) or `distribution` (fast multi-token pass). |
@@ -575,6 +577,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_PARALLEL` | `auto` | Multi-GPU layer parallelism (`auto` / `layers` / `off`). |
 | `QUANTEEZE_GPUS` | `auto` | Number of GPUs used by `QUANTEEZE_PARALLEL` (`auto` uses all visible GPUs). |
 | `QUANTEEZE_LOOPS` | `on` | Automatically detect and stop generations stuck in repetition loops. |
+| `QUANTEEZE_RESPONSES_IN_PLACE` | `on` | Keep `/v1/responses` prompt messages in client order — leave mid-conversation system/developer messages in place as user messages (avoiding APC prefix invalidation) and merge tool-call items onto the immediately preceding assistant turn (`off`: stock `mlx-vlm`; Chat Completions and Anthropic Messages are untouched). |
 | `QUANTEEZE_REASK` | `2` | Retries at `temperature=1.0` when a DSML tool-call block fails validation. |
 | `QUANTEEZE_CONTROL_TOKEN` | auto | Token guarding Browser UI & control routes (defaults to `~/.quanteeze/control-token`; browser settings persist in `QUANTEEZE_SETTINGS` at `~/.quanteeze/settings.json`). |
 | `QUANTEEZE_REQUEST_THREADS` | `1` | Max concurrent request worker threads each with a dedicated MLX stream (`QUANTEEZE_REQUEST_THREADS_ANY` / `QUANTEEZE_REQUEST_THREADS_DRAFT_TOGETHER`). |

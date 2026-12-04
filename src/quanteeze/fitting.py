@@ -3,7 +3,8 @@
 they fit in the memory this machine leaves for them.
 
 - Uniform least-squares quantization (`quanteeze.requant`) uses groups of 64 at 4 bits and above,
-  and `requant.GROUP_SIZE` (128) at 3, 2, and 1 bit (`group_size`).
+  and `requant.GROUP_SIZE` (128) at 3, 2, and 1 bit (`group_size`), falling back via `requant.group_for`
+  when a projection's inputs are not divisible (e.g., 64 for Gemma 4's 704-input `down_proj`).
 - What the routed experts may take (`room`): Metal's recommended working set (off macOS,
   `guards.WORKING_SET_SHARE` of the GPU's memory or of MemTotal) less what the rest of the model
   holds, and less `RESERVE` (`QUANTEEZE_MEMORY_RESERVE`, 0.3) of the working set for the prompts'
@@ -61,16 +62,17 @@ def weights(switch):
     return n
 
 
-def quantized_bytes(weights, bits):
+def quantized_bytes(weights, bits, group=None):
     """Bytes of `weights` scalar weights quantized uniformly at `bits` (integer affine bits, `'mxfp4'`,
-    or ggml format `'q3_k'`, `'q2_k'`, `'iq2_xs'`)."""
+    or ggml format `'q3_k'`, `'q2_k'`, `'iq2_xs'`), using `group` when provided for affine modes."""
     if bits == 'mxfp4':
         return weights * (4 + 8 / 32) / 8
     if bits in GGML_MODES:
         from . import ggml_quants
         return weights * ggml_quants.BITS[bits] / 8
     b = int(bits)
-    return weights * (b + 32 / group_size(b)) / 8
+    gs = group_size(b) if group is None else int(group)
+    return weights * (b + 32 / gs) / 8
 
 
 def reserve():
