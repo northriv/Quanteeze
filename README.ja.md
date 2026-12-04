@@ -123,7 +123,7 @@ Web UI は上から順番に使っていきます。ブラウザの言語設定�
    - **メモリ確保枠**（Memory reserve）：**ゆったり** / **標準** / **エキスパート最大**（Most for experts）
    - **メモリの固定**（Wired memory、macOS Metal のみ）：**オフ**（既定、生成中のみ固定） / **自動**（`QUANTEEZE_WIRED_GB=auto`：モデル読み込み時から Metal 推奨作業領域までワイヤード固定し、初回リクエスト前のメモリ圧縮を抑制。GPU アイドル時は約 30 秒で macOS が解放）
    - **PLE n-gram 表**（PLE n-gram table）：**自動** / **SSD** / **メモリ**
-   - **KV キャッシュ**（KV cache）：**bfloat16** / **8 ビット**（`QUANTEEZE_KV_BITS=8`：Qwen3.8 Flash-Next で約 0.53 倍、Qwen3.8-27B など通常 `KVCache` モデルで約 0.56 倍に省メモリ化）
+   - **KV キャッシュ**（KV cache）：**bfloat16** / **8 ビット**（`QUANTEEZE_KV_BITS=8`：Qwen3.8 Flash-Next / Qwen4 MoE で約 0.53 倍、Qwen3.8-27B など通常 `KVCache` モデルで約 0.56 倍に省メモリ化）
    - **MTP 投機デコード**（MTP speculative decoding）：**自動** / **オン（完全一致）** / **オン（高速）** / **オフ**
    - **下書き役（Drafter）**（Speculative drafter）：対応モデル選択時に **MTP ヘッド** / **DFlash2**（`QUANTEEZE_DRAFTER`）を切り替え、未保存の場合は **取得** ボタンからサイズ確認後にダウンロードできます（未取得・非対応時はモデル同梱ヘッドへ自動フォールバック）。
    - **発熱による減速**（Thermal throttle、macOS のみ）：**静か** / **標準** / **全速**
@@ -266,7 +266,7 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 
 ### Linux（NVIDIA GPU）のクイックスタート
 
-Linux + NVIDIA GPU 環境（DGX Spark などの ARM64 / `aarch64` 統合メモリ構成を含む）でもそのまま動きます。MoE エキスパートが GPU の VRAM に入りきらない場合、Quanteeze は空いている**メインメモリ（ホスト RAM）**にエキスパートや PLE / Engram テーブル（PLE はピン留め対応）を自動キャッシュし（統合メモリ型 CUDA GPU や `/dev/shm` 上では重複確保を自動回避）、PCIe 経由で GPU に転送しながら推論できます。また `g++` が利用可能な x86-64 AVX2 / AVX-512 ホストでは、`QUANTEEZE_CPU_EXPERTS=auto`（既定）により 1〜8 リクエスト同時デコード時のホスト RAM 常駐ミスを GPU 常駐エキスパートと並行して GPU と同一 NUMA ノードの CPU 側（`cpuset` 内での自動譲歩＋バッチジョブ時は通常優先度）で自動計算します。また SSD からのオンデマンド読み込みではロックフリー・GIL フリーな C++ `pread` リーダー（`QUANTEEZE_DEMAND_READ_NATIVE=auto`）が並列実行します。さらに複数の GPU がある場合は `QUANTEEZE_PARALLEL=auto` で `qwen4_exp`・`glm5_next`・`deepseek_v41` を自動的にレイヤー並列で分割配信します。
+Linux + NVIDIA GPU 環境（DGX Spark などの ARM64 / `aarch64` 統合メモリ構成を含む）でもそのまま動きます。MoE エキスパートが GPU の VRAM に入りきらない場合、Quanteeze は空いている**メインメモリ（ホスト RAM）**にエキスパートや PLE / Engram テーブル（PLE はピン留め対応）を自動キャッシュし（統合メモリ型 CUDA GPU や `/dev/shm` 上では重複確保を自動回避）、PCIe 経由で GPU に転送しながら推論できます。また `g++` が利用可能な x86-64 AVX2 / AVX-512 ホストでは、`QUANTEEZE_CPU_EXPERTS=auto`（既定）により 1〜8 リクエスト同時デコード時のホスト RAM 常駐ミスを GPU 常駐エキスパートと並行して GPU と同一 NUMA ノードの CPU 側（`cpuset` 内での自動譲歩＋バッチジョブ時は通常優先度）で自動計算します。また SSD からのオンデマンド読み込みではロックフリー・GIL フリーな C++ `pread` リーダー（`QUANTEEZE_DEMAND_READ_NATIVE=auto`）が並列実行します。さらに複数の GPU がある場合は `QUANTEEZE_PARALLEL=auto` で `qwen4_exp`・`qwen4_moe`・`glm5_next`・`deepseek_v41` を自動的にレイヤー並列で分割配信します。
 
 **1. 必要なもの**
 
@@ -481,7 +481,7 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
 - **MTP・DSpark・DFlash2 投機的デコーディング（`QUANTEEZE_MTP`、`QUANTEEZE_DRAFTER`）**
   - チェックポイント付属の MTP ヘッド、DeepSeek V4.1 の信頼度ゲート付き DSpark ヘッド、または外部ブロック拡散ドラフター（DFlash2）で複数トークンを先読みし、1 トークンずつのデコードとビット一致する `QUANTEEZE_MTP_EXACT=bits`、またはより高速な `distribution` モードで検証します。構造化出力（`response_format`）リクエストはドラフター有効時でも自動で通常デコード経路で処理されます。
 - **マルチ GPU レイヤー並列（`QUANTEEZE_PARALLEL`）**
-  - 単一 GPU に収まらないチェックポイント（`qwen4_exp`・`glm5_next`・`deepseek_v41`）を、`QUANTEEZE_BITS` や `--experts-gguf` のサイズ縮減および実際の GPU 空き VRAM に応じて複数 GPU へ自動でレイヤー分割します（`QUANTEEZE_PARALLEL=auto`）。
+  - 単一 GPU に収まらないチェックポイント（`qwen4_exp`・`qwen4_moe`・`glm5_next`・`deepseek_v41`）を、`QUANTEEZE_BITS` や `--experts-gguf` のサイズ縮減および実際の GPU 空き VRAM に応じて複数 GPU へ自動でレイヤー分割します（`QUANTEEZE_PARALLEL=auto`）。
 - **省 RSS・ロックフリー 4 階層ホストプールアロケータ（[`kamepoolalloc`](https://github.com/northriv/kamepoolalloc)、`QUANTEEZE_ALLOCATOR=auto`）**
   - 同梱の [`kamepoolalloc`](https://github.com/northriv/kamepoolalloc)（v1.4.0 / `rss-zero-loss`、TLA+ / GenMC 形式検証済み）を macOS（Mach-O `__DATA,__interpose` + `DYLD_INSERT_LIBRARIES`）および Linux（ELF strong symbols + `LD_PRELOAD`）で自動ビルド・プリロードします。
   - **4 階層設計**：スレッドごとのバケット群（`1 B .. 32 KiB`）・専用チャンク（`32 KiB .. 4 MiB`）・L1/L2 リサイクルキャッシュ付き大規模 `mmap`（`4 .. 32 MiB`）・超大規模 `mmap`（`> 32 MiB`）を一つの解放パスで扱い、`kamestm` と共通の `atomic_smart_ptr.h` により終了スレッドの孤立チャンクもロックフリー回収します。
@@ -558,7 +558,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_APC_ENCRYPT` | `on` | ディスク上のプレフィックスキャッシュ（APC）を AES-256-GCM で暗号化保護する（`on` / `off`）。 |
 | `QUANTEEZE_APC_DISK_SECRET` | `~/.quanteeze/apc-secret` | APC ディスク階層の名義と鍵へ HMAC-SHA-256 で混合する 32 バイトのマシン固有シークレット（0600・macOS は Time Machine 除外、`off` で平文トークン由来ハッシュのみ）。 |
 | `QUANTEEZE_APC_READ_BACK_PLAIN` | `on` | APC から復元した 1 行・パディング無しのキャッシュ（KV 量子化・ドラフター併用なし）を通常リクエストと同じ `KVCache` / `ArraysCache` へ戻し（`quanteeze.apc_plain`）、Qwen3.5 / Qwen3.8-27B のデコード毎トークンのバッチ配列抽出・コピーを省く（`off`: `mlx-vlm` のバッチキャッシュのまま）。 |
-| `QUANTEEZE_KV_BITS` | 未設定 | フルアテンション層の KV キャッシュ精度（Web UI の「KV キャッシュ」からも切替可。未設定 / `off`: bfloat16、`8`: 64 要素ごとのアフィン 8 ビット量子化。Qwen3.8 Flash-Next で 24.6 → 13.1 kB/tok の約 0.53 倍、Qwen3.8-27B など通常 `KVCache` モデルで `mlx-vlm` 8 ビットキャッシュにより 65.5 → 36.7 kB/tok の約 0.56 倍に省メモリ化、APC 保存・バッチ対応）。 |
+| `QUANTEEZE_KV_BITS` | 未設定 | フルアテンション層の KV キャッシュ精度（Web UI の「KV キャッシュ」からも切替可。未設定 / `off`: bfloat16、`8`: 64 要素ごとのアフィン 8 ビット量子化。Qwen3.8 Flash-Next / Qwen4 MoE に対応（Flash-Next で 24.6 → 13.1 kB/tok の約 0.53 倍）、Qwen3.8-27B など通常 `KVCache` モデルで `mlx-vlm` 8 ビットキャッシュにより 65.5 → 36.7 kB/tok の約 0.56 倍に省メモリ化、APC 保存・バッチ対応）。 |
 | `QUANTEEZE_KV_BITS_SELECTED` | `on` | `QUANTEEZE_KV_BITS=8` 時、インデクサ予算を超えたデコード（1〜2 トークン）で選択されたキーのみを集めてスパース計算する（`on` / `off`）。 |
 | `QUANTEEZE_KV_BITS_UNPACKED` | `auto` | `QUANTEEZE_KV_BITS=8` 時、プリフィルでは各層の 8 ビット KV をクエリ型へ展開して MLX 高速アテンションおよび Metal の QSA スパースプリフィルカーネルへ渡し、デコード・MTP 検証（1〜2 トークン）では `mlx-vlm` の量子化アテンションを 1 回で呼び出す（`auto`: Metal で有効・CUDA で無効、`on` / `off`）。 |
 | `QUANTEEZE_WARM_UP_BATCH` | `0` | CUDA でロード時のウォームアップ（`QUANTEEZE_WARM_UP`）時に追加で事前コンパイルする同時バッチ行数 `2..N`（`0` で無効）。 |
@@ -620,6 +620,9 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## バージョン履歴
 
+- **0.9.2**（2026-12-04）
+  - **Qwen4 MoE**（`qwen4_moe`、例: Qwen4-35B-A3B）対応：`quanteeze.vlm_models.qwen4_moe` を追加し、`mlx-vlm` の `qwen4_exp` モデルおよび Flash-Next 系フック（`arch.flash_next()`）で配信可能にしました。Qwen BF16・`mlx-vlm`・`mlx-lm` の 3 形式のチェックポイント（`input_mix_weight_down` からの `block_inject_weight` 分離、ヘッド別 `HeadTables` n-gram 埋め込み、`patch_embed` の Conv3d 復元と量子化時の拒否、folded `+1` ノルム展開）に対応します。
+  - **PLE SSD ビュー・画像プロンプト対応**：`ple_store` でヘッド別 `ngram_embedding.<h>` テーブルと `make_ngram_vocab_size_divisible_by` のパディング行数計算に対応し、`PROMPT_AS`（`mlx_vlm.prompt_utils`）により画像付きプロンプトを `qwen4_exp` と同様に整形できるようにしました。また `hyper`・8 ビット `kv_bits`・`home`・`parallel`・推論強度マッピング（`medium` → `high`、`minimal` → `low`）を `qwen4_moe` に適用しました。
 - **0.9.1**（2026-12-04）
   - **Amazon Ergo**（`ergo`）対応：`quanteeze.vlm_models.ergo` を追加し、`up_proj` / `down_proj` の 2 射影 MXFP4 エキスパート、`QUANTEEZE_NON_EXPERT_BITS` 既定 8bit 化（~51 GB -> ~24.7 GB）、float32 `tok_embeddings` SSD ストリーミング、および `thinking_marks` に対応しました。
   - **Gemma 4**（`gemma4` / `gemma4_text`）対応：`requant.group_for`、`cpu_experts` / `expert_qmv` の `GeGLU` および射影ごとのグループサイズガード、共有埋め込み向けの `embed_ssd.tied()` を追加しました。

@@ -123,7 +123,7 @@ Work through the UI from top to bottom (switch between **English / 日本語** i
    - **Memory reserve**: Roomy / Standard / Most for experts
    - **Wired memory** (macOS Metal only): **Off** (default; wired only while generating) / **Auto** (`QUANTEEZE_WIRED_GB=auto`: wires up to Metal's recommended working set from load onward to prevent pre-first-request macOS memory compression; macOS releases it automatically after ~30 s of GPU idle)
    - **PLE n-gram table**: Auto / SSD / Memory
-   - **KV cache**: **bfloat16** / **8 bits** (`QUANTEEZE_KV_BITS=8` on Qwen3.8 Flash-Next at ~0.53x memory and plain-`KVCache` models such as Qwen3.8-27B at ~0.56x memory)
+   - **KV cache**: **bfloat16** / **8 bits** (`QUANTEEZE_KV_BITS=8` on Qwen3.8 Flash-Next / Qwen4 MoE at ~0.53x memory and plain-`KVCache` models such as Qwen3.8-27B at ~0.56x memory)
    - **MTP speculative decoding**: Auto / On (exact) / On (fast) / Off
    - **Speculative drafter**: switch between bundled **MTP head** and external **DFlash2** (`QUANTEEZE_DRAFTER`) on supported models, with size check and one-click download (falls back automatically to bundled MTP if unavailable)
    - **Thermal throttle** (macOS only): Quiet / Standard / Full speed
@@ -266,7 +266,7 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 
 ### Quick Start (Linux / NVIDIA GPU)
 
-Quanteeze runs natively on Linux with NVIDIA GPUs (including ARM64 / `aarch64` unified-memory systems such as DGX Spark). When MoE experts exceed GPU VRAM, Quanteeze automatically caches experts and PLE / Engram tables (with pinned host memory for PLE/Engram) in **host RAM** (skipping redundant copies on unified-memory / integrated CUDA GPUs or `/dev/shm`) and streams misses over PCIe. On x86-64 AVX2 / AVX-512 hosts with `g++`, `QUANTEEZE_CPU_EXPERTS=auto` (default) computes host-RAM decode misses (`B=1..8`) on NUMA-local physical CPU cores in parallel with GPU-resident experts — automatically yielding when other processes use the cpuset and running at normal priority inside batch schedulers. Lock-free GIL-free C++ `pread` workers (`QUANTEEZE_DEMAND_READ_NATIVE=auto`) parallelize SSD reads, and `QUANTEEZE_PARALLEL=auto` splits `qwen4_exp`, `glm5_next`, and `deepseek_v41` across multiple GPUs by layer.
+Quanteeze runs natively on Linux with NVIDIA GPUs (including ARM64 / `aarch64` unified-memory systems such as DGX Spark). When MoE experts exceed GPU VRAM, Quanteeze automatically caches experts and PLE / Engram tables (with pinned host memory for PLE/Engram) in **host RAM** (skipping redundant copies on unified-memory / integrated CUDA GPUs or `/dev/shm`) and streams misses over PCIe. On x86-64 AVX2 / AVX-512 hosts with `g++`, `QUANTEEZE_CPU_EXPERTS=auto` (default) computes host-RAM decode misses (`B=1..8`) on NUMA-local physical CPU cores in parallel with GPU-resident experts — automatically yielding when other processes use the cpuset and running at normal priority inside batch schedulers. Lock-free GIL-free C++ `pread` workers (`QUANTEEZE_DEMAND_READ_NATIVE=auto`) parallelize SSD reads, and `QUANTEEZE_PARALLEL=auto` splits `qwen4_exp`, `qwen4_moe`, `glm5_next`, and `deepseek_v41` across multiple GPUs by layer.
 
 **1. Prerequisites**
 
@@ -479,7 +479,7 @@ The before/after figures are paired runs (fixed, original, fixed, original) of t
 - **MTP, DSpark & DFlash2 Speculative Decoding (`QUANTEEZE_MTP`, `QUANTEEZE_DRAFTER`)**
   - Drafts multiple tokens ahead with bundled MTP heads, DeepSeek V4.1's confidence-gated DSpark head, or external DFlash2 block-diffusion drafters, verifying either bit-identically (`QUANTEEZE_MTP_EXACT=bits`) or in fast multi-token passes (`distribution`), while serving structured-output requests (`response_format`) undrafted alongside active drafters.
 - **Multi-GPU Layer Parallelism (`QUANTEEZE_PARALLEL`)**
-  - Automatically partitions checkpoints (`qwen4_exp`, `glm5_next`, `deepseek_v41`) across multiple GPUs according to lowered/GGUF expert footprints and available per-GPU VRAM (`QUANTEEZE_PARALLEL=auto`).
+  - Automatically partitions checkpoints (`qwen4_exp`, `qwen4_moe`, `glm5_next`, `deepseek_v41`) across multiple GPUs according to lowered/GGUF expert footprints and available per-GPU VRAM (`QUANTEEZE_PARALLEL=auto`).
 - **Low-RSS Lock-Free Four-Tier Host Pool Allocator ([`kamepoolalloc`](https://github.com/northriv/kamepoolalloc), `QUANTEEZE_ALLOCATOR=auto`)**
   - Automatically builds and preloads bundled [`kamepoolalloc`](https://github.com/northriv/kamepoolalloc) (v1.4.0 / `rss-zero-loss`, TLA+ / GenMC verified) via Mach-O `__DATA,__interpose` + `DYLD_INSERT_LIBRARIES` on macOS and ELF strong symbols + `LD_PRELOAD` on Linux.
   - **Four-tier design**: per-thread small buckets (`1 B .. 32 KiB`), dedicated chunks (`32 KiB .. 4 MiB`), L1/L2 recycled large `mmap` blocks (`4 .. 32 MiB`), and huge `mmap` allocations (`> 32 MiB`) with lock-free orphan reclamation (`atomic_smart_ptr.h`), lazy page-wise prefill to prevent untouched RSS bloat, warm SSD-slice buffer recycling, and automatic trimming on model switch or memory relief.
@@ -555,7 +555,7 @@ uv run python -m quanteeze.variables --markdown
 | `QUANTEEZE_APC_ENCRYPT` | `on` | Seal disk prefix-cache (APC) shards and checkpoints with convergent AES-256-GCM (`on` / `off`). |
 | `QUANTEEZE_APC_DISK_SECRET` | `~/.quanteeze/apc-secret` | 32-byte machine secret (`0600`, excluded from Time Machine on macOS) mixed via HMAC-SHA-256 into APC disk names and keys (`off`: prompt-only hashes). |
 | `QUANTEEZE_APC_READ_BACK_PLAIN` | `on` | Convert single-row, unpadded warm APC caches (without KV bits or draft models) back to plain `KVCache` / `ArraysCache` matching fresh requests (`quanteeze.apc_plain`), avoiding per-token batch extraction/copy overhead on Qwen3.5 / Qwen3.8-27B decode (`off`: keep `mlx-vlm` batch caches). |
-| `QUANTEEZE_KV_BITS` | unset | Full-attention cached KV precision on Qwen3.8 Flash-Next (~0.53x memory, 24.6 → 13.1 kB/token) and plain-`KVCache` models such as Qwen3.8-27B (~0.56x memory, 65.5 → 36.7 kB/token via `mlx-vlm`'s 8-bit batch cache; selectable under **KV cache** in the Browser UI; unset / `off`: bfloat16; `8`: 64-element affine 8-bit quantization with batching and APC snapshots). |
+| `QUANTEEZE_KV_BITS` | unset | Full-attention cached KV precision on Qwen3.8 Flash-Next / Qwen4 MoE (~0.53x memory on Flash-Next: 24.6 → 13.1 kB/token) and plain-`KVCache` models such as Qwen3.8-27B (~0.56x memory, 65.5 → 36.7 kB/token via `mlx-vlm`'s 8-bit batch cache; selectable under **KV cache** in the Browser UI; unset / `off`: bfloat16; `8`: 64-element affine 8-bit quantization with batching and APC snapshots). |
 | `QUANTEEZE_KV_BITS_SELECTED` | `on` | With `QUANTEEZE_KV_BITS=8`, compute 1–2-token decode/verify sparse attention past the indexer budget over only the indexer-selected keys (`on` / `off`). |
 | `QUANTEEZE_KV_BITS_UNPACKED` | `auto` | With `QUANTEEZE_KV_BITS=8`, unpack cached 8-bit KV per layer to the query dtype on prefill steps for MLX fast attention and Metal's QSA sparse prefill kernel while running 1–2-token decode/verify in one call through `mlx-vlm`'s quantized attention (`auto`: enabled on Metal, off on CUDA; `on` / `off`). |
 | `QUANTEEZE_WARM_UP_BATCH` | `0` | On CUDA with `QUANTEEZE_WARM_UP`, precompile batch shapes `2..N` at load (`0` disables). |
@@ -617,6 +617,9 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## Version History
 
+- **0.9.2** (2026-12-04)
+  - **Qwen4 MoE** (`qwen4_moe`, e.g. Qwen4-35B-A3B): Added `quanteeze.vlm_models.qwen4_moe` serving Qwen4 MoE via `mlx-vlm`'s `qwen4_exp` model and Flash-Next hooks (`arch.flash_next()`), with support for Qwen BF16, `mlx-vlm`, and `mlx-lm` checkpoints (splitting `block_inject_weight` from `input_mix_weight_down`, per-head `HeadTables` n-gram embeddings, `patch_embed` Conv3d restore with quantized refusal, folded `+1` norm unfolding).
+  - **PLE SSD views & multimodal prompts**: Extended `ple_store` to read per-head `ngram_embedding.<h>` tables and pad `row_count` to `make_ngram_vocab_size_divisible_by`; registered `PROMPT_AS` (`mlx_vlm.prompt_utils`) so image prompts format identically to `qwen4_exp`; enabled `qwen4_moe` across `hyper`, 8-bit `kv_bits`, `home`, `parallel`, and `efforts` (`medium` -> `high`, `minimal` -> `low`).
 - **0.9.1** (2026-12-04)
   - **Amazon Ergo** (`ergo`): Added `quanteeze.vlm_models.ergo` support for 2-projection (`up_proj` / `down_proj`) MXFP4 MoE experts, `QUANTEEZE_NON_EXPERT_BITS` defaulting to 8 bits (~51 GB -> ~24.7 GB), float32 `tok_embeddings` SSD streaming, and `thinking_marks` support.
   - **Gemma 4** (`gemma4` / `gemma4_text`): Added `requant.group_for`, `GeGLU` support in `cpu_experts` and `expert_qmv` with per-projection group-size guards, and `embed_ssd.tied()` for tied embeddings.
