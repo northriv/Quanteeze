@@ -426,8 +426,13 @@ def _safetensors_dumps(arrays: dict[str, mx.array], metadata: dict[str, str]) ->
     if not work_arrays:
         work_arrays[SENTINEL_TENSOR] = mx.zeros((1,), dtype=mx.uint8)
     mx.eval(list(work_arrays.values()))
+    read = {name: _readable(a) for name, a in work_arrays.items()}     # (save_safetensors reads data(): _bytes)
+    copied = any(read[name] is not a for name, a in work_arrays.items())
     buf = io.BytesIO()
-    mx.save_safetensors(buf, work_arrays, metadata=work_meta)
+    mx.save_safetensors(buf, read, metadata=work_meta)
+    if copied:
+        del read
+        mx.clear_cache()
     return buf.getvalue()
 
 
@@ -482,11 +487,57 @@ def _load_arrays_from_safetensors_bytes(raw: bytes) -> Optional[Tuple[dict[str, 
     return out, metadata
 
 
+_SAME_SIZE = {1: mx.uint8, 2: mx.uint16, 4: mx.uint32, 8: mx.uint64}
+
+
+def _readable(a: mx.array) -> mx.array:
+    """`a`, or where MLX keeps no managed memory (WSL2: cuda_ple.no_managed_memory) a copy of it the GPU makes, its
+    bytes the same.  There the host reading an array's bytes (np.array: array::data()) moves its buffer to pinned host
+    memory for good, and a KV cache or a linear attention's state (or the buffer a slice of it shares) moved so is
+    read and written over PCIe by every decode step after: the copy moves instead."""
+    if a.size == 0:
+        return a
+    from . import cuda_ple
+    if not cuda_ple.no_managed_memory():
+        return a
+    return _gpu_copy(a)
+
+
+def _gpu_copy(a: mx.array) -> mx.array:
+    as_int = _SAME_SIZE[a.dtype.size]
+    copy = a.view(as_int) + mx.array(0, as_int)
+    mx.eval(copy)
+    return copy.view(a.dtype)
+
+
+def _resident(a):
+    """A tensor restored from the disk tier (made from host bytes: where MLX keeps no managed memory, WSL2, pinned host
+    memory a KV cache or a linear attention's state made of it is read and written over PCIe by every decode step) as a
+    copy the GPU makes, in VRAM.  The host-made one is let go and MLX's freed buffers cleared, so that no output of the
+    same size takes its pinned buffer back from MLX's cache.  `a` itself elsewhere, and None as None."""
+    if not isinstance(a, mx.array) or a.size == 0:
+        return a
+    from . import cuda_ple
+    if not cuda_ple.no_managed_memory():
+        return a
+    copy = _gpu_copy(a)
+    del a
+    mx.clear_cache()
+    return copy
+
+
 def _bytes(a: mx.array) -> memoryview:
-    """Return `a`'s C-order bytes as a flat `uint8` `memoryview`."""
-    if a.dtype in (mx.bfloat16, mx.float16):
-        a = a.view(mx.uint16)
-    return memoryview(np.ascontiguousarray(np.array(a)).reshape(-1).view(np.uint8))
+    """Return `a`'s C-order bytes as a flat `uint8` `memoryview` (read from `_readable(a)`; the copy read, moved to
+    pinned host memory, let go and MLX's freed buffers cleared, so no later output reuses it)."""
+    read = _readable(a)
+    copied = read is not a
+    if read.dtype in (mx.bfloat16, mx.float16):
+        read = read.view(mx.uint16)
+    out = memoryview(np.ascontiguousarray(np.array(read)).reshape(-1).view(np.uint8))
+    if copied:
+        del read
+        mx.clear_cache()
+    return out
 
 
 def _pieces(a: mx.array, limit: int = PIECE):
@@ -1187,6 +1238,12 @@ def install(store_cls=None, manager_cls=None) -> bool:
     orig_hash_tokens = _apc._hash_tokens
     orig_read_metadata = _apc._read_safetensors_metadata
     orig_read_tensor = _apc._read_safetensors_tensor
+    orig_from_bytes = _apc._mlx_array_from_safetensors_bytes
+
+    def _from_bytes(data, entry):
+        return _resident(orig_from_bytes(data, entry))
+
+    _apc._mlx_array_from_safetensors_bytes = _from_bytes          # (every restored tensor, mlx-vlm's reads too)
 
     orig_store_init = store_cls.__init__
     orig_ensure_dir = store_cls._ensure_dir
@@ -1257,7 +1314,7 @@ def install(store_cls=None, manager_cls=None) -> bool:
             return _apc._mlx_array_from_safetensors_bytes(
                 memoryview(raw)[data_start + start : data_start + end], entry
             )
-        return orig_read_tensor(path, data_start, entry)
+        return _resident(orig_read_tensor(path, data_start, entry))
 
     def _store_envelopes(self) -> dict[Path, dict]:
         envs = getattr(self, '_quanteeze_envelopes', None)

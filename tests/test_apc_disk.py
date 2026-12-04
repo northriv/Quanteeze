@@ -522,3 +522,48 @@ def test_hybrid_kv_heads_before_tokens_delta_checkpoints(tmp_path, monkeypatch):
         assert mx.array_equal(got_ssm.cache[0], mx.ones((1, 4, 8), dtype=mx.bfloat16) * 640.0).item()
     finally:
         store.close()
+
+
+def test_bytes_read_a_gpu_copy_where_mlx_keeps_no_managed_memory(monkeypatch):
+    """Where MLX keeps no managed memory (WSL2), the host reading a cache array's bytes would move its buffer to
+    pinned host memory for good, read over PCIe by every decode step after: the APC tier reads a copy the GPU made,
+    never the array (nor a slice sharing its buffer), and the bytes are the same."""
+    from quanteeze import cuda_ple
+    arrays = _sample_arrays()
+    want = {name: bytes(apc_disk._bytes(a)) for name, a in arrays.items()}
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: True)
+    read = []
+    own = np.array
+
+    def spy(obj, *args, **kwargs):
+        read.append(id(obj))
+        return own(obj, *args, **kwargs)
+
+    monkeypatch.setattr(apc_disk.np, 'array', spy)
+    for name, a in arrays.items():
+        assert bytes(apc_disk._bytes(a)) == want[name], name
+        assert b''.join(bytes(p) for p in apc_disk._pieces(a, limit=64)) == want[name], name
+    assert not {id(a) for a in arrays.values()} & set(read)
+
+
+def test_restored_tensors_are_gpu_copies_where_mlx_keeps_no_managed_memory(monkeypatch):
+    """A tensor restored from the disk tier is made from host bytes: where MLX keeps no managed memory (WSL2) that is
+    pinned host memory, and a KV cache made of it would be read over PCIe by every decode step.  Restored there, each
+    is a copy the GPU made (another array, its values the same); elsewhere the tensor itself.  Every tensor the tier
+    restores goes through mlx-vlm's _mlx_array_from_safetensors_bytes, which install() wraps."""
+    from quanteeze import cuda_ple
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: False)
+    arrays = _sample_arrays()
+    raw = apc_disk._safetensors_dumps(arrays, {'k': 'v'})
+    elsewhere, _ = apc_disk._load_arrays_from_safetensors_bytes(raw)
+    _assert_arrays_equal(elsewhere, arrays)
+    a = mx.arange(10, dtype=mx.int32)
+    assert apc_disk._resident(a) is a and apc_disk._resident(None) is None
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: True)
+    assert apc_disk._safetensors_dumps(arrays, {'k': 'v'}) == raw
+    got, meta = apc_disk._load_arrays_from_safetensors_bytes(raw)
+    _assert_arrays_equal(got, arrays)
+    assert meta.get('k') == 'v'
+    b = apc_disk._resident(a)
+    assert b is not a and mx.array_equal(a, b).item() and b.dtype == a.dtype
+    assert apc_disk.install() and apc_disk._apc._mlx_array_from_safetensors_bytes.__name__ == '_from_bytes'
