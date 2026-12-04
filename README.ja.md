@@ -499,6 +499,8 @@ WSL2（Ubuntu 24.04、VM に **54 GB** を割り当て）・**RTX 5060 Ti（16 G
 - **Qwen3.5 / Qwen3.6 MoE**（`qwen3_5_moe`）、**Qwen3-Next**（`qwen3_next`）
 - **DeepSeek V4.1**（`deepseek_v41` — FP4 エキスパート、FP8 射影、Engram テーブル、DSpark MTP）および **DeepSeek V4**（`deepseek_v4`）
 - **GLM-5.3**（`glm5_next`）
+- **Amazon Ergo**（`ergo` — `up_proj` / `down_proj` の 2 射影 MXFP4 エキスパート、既定 8bit 非エキスパート量子化、float32 `tok_embeddings` SSD ストリーミング）
+- **Gemma 4**（`gemma4` / `gemma4_text` — `GeGLU` MoE エキスパート、射影ごとのグループサイズガード、共有埋め込みの SSD ストリーミング）
 - その他 `mlx-vlm` が対応する一般的な `SwitchGLU` 系 MoE モデル・Dense モデル
 
 ---
@@ -617,6 +619,12 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## バージョン履歴
 
+- **0.9.1**（2026-12-04）
+  - **Amazon Ergo**（`ergo`）対応：`quanteeze.vlm_models.ergo` を追加し、`up_proj` / `down_proj` の 2 射影 MXFP4 エキスパート、`QUANTEEZE_NON_EXPERT_BITS` 既定 8bit 化（~51 GB -> ~24.7 GB）、float32 `tok_embeddings` SSD ストリーミング、および `thinking_marks` に対応しました。
+  - **Gemma 4**（`gemma4` / `gemma4_text`）対応：`requant.group_for`、`cpu_experts` / `expert_qmv` の `GeGLU` および射影ごとのグループサイズガード、共有埋め込み向けの `embed_ssd.tied()` を追加しました。
+  - **C++ SSD リーダー高速化**：並列読み込みワーカー `QUANTEEZE_READ_HELP=on` とダイレクト SSD I/O（`F_NOCACHE` / `O_DIRECT`）の `QUANTEEZE_READ_DIRECT=auto` を追加しました。
+  - **DeepSeek V4.1 / Responses / CUDA 修正**：Metal の `QUANTEEZE_EVAL_LAYERS=auto` を `1` に設定し、CUDA 行ごとのルートバイアス（`expert_qmv`）を修正、OpenAI Responses API の推論向け `QUANTEEZE_RESPONSES_IN_PLACE=on` と NVRTC PCH キャッシュのバイト数上限を追加しました。
+  - **UI・ドキュメント**：`home.html` のモデル読み込み時の自動スクロール追加とラベル整理、ARM64 ユニファイドメモリ向けの追記、日英 README の同期を行いました。
 - **0.9.0**（2026-12-03）
   - Windows の WSL2 に対応。WSL2 では GPU の名前を CUDA ドライバから取るようにし、CUDA 向けの既定値（`MLX_MAX_OPS_PER_BUFFER`、グラフのキャッシュ、PTX のキャッシュの置き場所）が効くようになりました。VRAM に収まる密な 4 ビットのモデルで、デコードが 3.4% 速くなります。`PATH` にない `nvidia-smi` を `/usr/lib/wsl/lib` から見つけるようにし、systemd のサービスとして起動しても GPU を数えられるようになりました。
   - プリロードする `kamepoolalloc` を、Linux では initial-exec の TLS でビルドするようにしました。スレッドの TLS の準備がアロケータに戻ってきて再帰し、落ちる（SIGSEGV）問題を直しています。古いビルドは自動で作り直されます。

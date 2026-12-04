@@ -496,6 +496,8 @@ Supports general Dense and `SwitchGLU`-style MoE models loadable by `mlx-vlm`, w
 - **Qwen3.5 / Qwen3.6 MoE** (`qwen3_5_moe`), **Qwen3-Next** (`qwen3_next`)
 - **DeepSeek V4.1** (`deepseek_v41` — FP4 experts, FP8 projections, Engram tables, DSpark MTP) and **DeepSeek V4** (`deepseek_v4`)
 - **GLM-5.3** (`glm5_next`)
+- **Amazon Ergo** (`ergo` — 2-projection `up_proj`/`down_proj` MXFP4 experts, 8-bit non-expert quantization by default, float32 `tok_embeddings` SSD streaming)
+- **Gemma 4** (`gemma4` / `gemma4_text` — `GeGLU` MoE experts, per-projection group-size guards, tied embedding SSD streaming)
 - Other `mlx-vlm` `SwitchGLU` MoE and Dense models
 
 ---
@@ -614,6 +616,12 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## Version History
 
+- **0.9.1** (2026-12-04)
+  - **Amazon Ergo** (`ergo`): Added `quanteeze.vlm_models.ergo` support for 2-projection (`up_proj` / `down_proj`) MXFP4 MoE experts, `QUANTEEZE_NON_EXPERT_BITS` defaulting to 8 bits (~51 GB -> ~24.7 GB), float32 `tok_embeddings` SSD streaming, and `thinking_marks` support.
+  - **Gemma 4** (`gemma4` / `gemma4_text`): Added `requant.group_for`, `GeGLU` support in `cpu_experts` and `expert_qmv` with per-projection group-size guards, and `embed_ssd.tied()` for tied embeddings.
+  - **C++ SSD reader speedups**: Added `QUANTEEZE_READ_HELP=on` (parallel read workers) and `QUANTEEZE_READ_DIRECT=auto` (`F_NOCACHE` / `O_DIRECT` direct SSD I/O).
+  - **DeepSeek V4.1 / Responses / CUDA fixes**: Set Metal `QUANTEEZE_EVAL_LAYERS=auto` to `1`, fixed CUDA per-row route bias (`expert_qmv`), added `QUANTEEZE_RESPONSES_IN_PLACE=on` for OpenAI Responses API reasoning, and byte-bounded the NVRTC PCH cache.
+  - **UI & Docs**: Added auto-scroll on model load and updated labels in `home.html`, documented ARM64 unified-memory notes, and synced `README.md` / `README.ja.md`.
 - **0.9.0** (2026-12-03)
   - Windows WSL2 support. Under WSL2 the GPU is named through the CUDA driver, so the CUDA defaults (`MLX_MAX_OPS_PER_BUFFER`, graph cache, PTX cache directory) now apply: +3.4% decode on a dense 4-bit model held in VRAM. `nvidia-smi` is found in `/usr/lib/wsl/lib` when it is not on the `PATH`, so a server started as a systemd service counts its GPU.
   - The preloaded `kamepoolalloc` is built with initial-exec TLS on Linux, fixing a crash (SIGSEGV) in which a thread's TLS setup called back into the allocator. Older builds are rebuilt automatically.
