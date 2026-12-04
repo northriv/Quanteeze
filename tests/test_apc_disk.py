@@ -567,3 +567,32 @@ def test_restored_tensors_are_gpu_copies_where_mlx_keeps_no_managed_memory(monke
     b = apc_disk._resident(a)
     assert b is not a and mx.array_equal(a, b).item() and b.dtype == a.dtype
     assert apc_disk.install() and apc_disk._apc._mlx_array_from_safetensors_bytes.__name__ == '_from_bytes'
+
+
+def test_an_unsealed_tensor_is_copied_to_the_gpu_once(tmp_path, monkeypatch):
+    """mlx-vlm reads a tensor of an unsealed file through _mlx_array_from_safetensors_bytes, which install() wraps:
+    where MLX keeps no managed memory (WSL2) the GPU copies it there, and only there, once."""
+    import json
+    import struct
+    from quanteeze import cuda_ple
+    assert apc_disk.install()
+    arrays = {name: a for name, a in _sample_arrays().items() if a.size}
+    path = tmp_path / 'plain.safetensors'
+    mx.save_safetensors(str(path), arrays)
+    raw = path.read_bytes()
+    n = struct.unpack('<Q', raw[:8])[0]
+    header = json.loads(raw[8:8 + n])
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: True)
+    copies = []
+    own = apc_disk._gpu_copy
+
+    def spy(a):
+        copies.append(a.shape)
+        return own(a)
+
+    monkeypatch.setattr(apc_disk, '_gpu_copy', spy)
+    for name, a in arrays.items():
+        copies.clear()
+        got = apc_disk._apc._read_safetensors_tensor(path, 8 + n, header[name])
+        assert got.dtype == a.dtype and got.shape == a.shape and mx.array_equal(got, a).item(), name
+        assert copies == [a.shape], name

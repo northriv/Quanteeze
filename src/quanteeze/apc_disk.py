@@ -1314,7 +1314,7 @@ def install(store_cls=None, manager_cls=None) -> bool:
             return _apc._mlx_array_from_safetensors_bytes(
                 memoryview(raw)[data_start + start : data_start + end], entry
             )
-        return _resident(orig_read_tensor(path, data_start, entry))
+        return orig_read_tensor(path, data_start, entry)        # (it makes the tensor by _from_bytes: in VRAM already)
 
     def _store_envelopes(self) -> dict[Path, dict]:
         envs = getattr(self, '_quanteeze_envelopes', None)
