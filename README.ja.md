@@ -625,6 +625,7 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 - **0.9.3**（2026-12-05）
   - **WSL2 でエキスパートとプロンプトキャッシュを VRAM に保持**：MLX が managed メモリを使わない環境（`cuda_ple.no_managed_memory()`：WSL2）で、C++ のオンデマンド配信エンジンが VRAM に置くエキスパートを GPU の番地で登録するようにしました（`QUANTEEZE_DEMAND_STM_KEEP_VRAM`。以前はすべて固定したホストのメモリへ移っていました）。APC のディスクの層は GPU の写しから書き、戻したテンソルを VRAM へ写すので、使用中の KV キャッシュがホストへ移らなくなりました。両方あわせて、RTX 5060 Ti の Qwen4-35B-A3B-4bit で新しい問いのデコードが 2.2〜2.4 から 19〜20 tok/s になりました（短い測定）。
+  - **キャッシュから読み戻した問いを新しい問いの速さで**：単独の要求でプロンプトキャッシュから読み戻した問いを、Qwen4 の QSA 層もモデルのふつうのキャッシュで配信します（`apc_plain`）。`ArraysCache` の 0 未満の left padding は詰め物なしと見ます。WSL2 ではディスクの層が固定したホストのバッファを MLX の解放済みバッファへ返しません。戻すときは GPU を待ってから消し、書く写しは CUDA ドライバで読みます（`stm_core` に `Model.address_of` を追加）。Qwen4-35B-A3B-4bit でディスクから戻した問いが 13.6〜13.7 → 20.0 tok/s（組にした測定）。
   - **Qwen4 MoE の SSD ビュー**：n-gram 表が複数の shard にまたがる `mlx-lm` のチェックポイント（mlx-community の Qwen4-35B-A3B-4bit）を、表を SSD から読む設定（`ple_store`）でも読み込めるようにしました。
 - **0.9.2**（2026-12-04）
   - **Qwen4 MoE**（`qwen4_moe`、例: Qwen4-35B-A3B）対応：`quanteeze.vlm_models.qwen4_moe` を追加し、`mlx-vlm` の `qwen4_exp` モデルおよび Flash-Next 系フック（`arch.flash_next()`）で配信可能にしました。Qwen BF16・`mlx-vlm`・`mlx-lm` の 3 形式のチェックポイント（`input_mix_weight_down` からの `block_inject_weight` 分離、ヘッド別 `HeadTables` n-gram 埋め込み、`patch_embed` の Conv3d 復元と量子化時の拒否、folded `+1` ノルム展開）に対応します。
