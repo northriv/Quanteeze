@@ -830,6 +830,29 @@ public:
         return banks_in_vram_;
     }
 
+    //! The GPU address of an evaluated array's first byte, read from MLX's CUDA buffer (MlxCudaBuffer) and not by
+    //! array::data(), which where MLX keeps no managed memory (WSL2) would move it to pinned host memory for good;
+    //! 0 where the array is not in the GPU's memory, not row contiguous (its bytes not in C order from there), or
+    //! the layout was not checked (set_banks_in_vram).
+    uint64_t address_of(mx::array a) const {
+        {
+            std::lock_guard<std::mutex> lk(hw_mu_);
+            if (!banks_in_vram_) {
+                return 0;
+            }
+        }
+        if (a.status() == mx::array::Status::unscheduled) {
+            a.eval();
+        }
+        a.wait();
+        const auto* b = static_cast<const MlxCudaBuffer*>(a.buffer().ptr());
+        if (!a.flags().row_contiguous || !b || b->device < 0 || !b->data
+                || b->size < static_cast<size_t>(a.offset()) + a.nbytes()) {
+            return 0;
+        }
+        return reinterpret_cast<uint64_t>(static_cast<const char*>(b->data) + a.offset());
+    }
+
     void attach_host(
         uintptr_t alloc_fn, uintptr_t free_fn,
         uintptr_t reg_fn, uintptr_t unreg_fn, uintptr_t get_dev_fn) {
@@ -2450,6 +2473,7 @@ NB_MODULE(_stm_core, m) {
              nb::arg("stream_create"), nb::arg("memcpy_async"),
              nb::arg("stream_sync"), nb::arg("stream_destroy"))
         .def("set_banks_in_vram", &Model::set_banks_in_vram, nb::arg("probe"))
+        .def("address_of", &Model::address_of, nb::arg("array"))
         .def("banks_in_vram", &Model::banks_in_vram)
         .def("attach_host", &Model::attach_host,
              nb::arg("alloc_fn"), nb::arg("free_fn"),

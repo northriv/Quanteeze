@@ -26,6 +26,7 @@ tensors.  `install()` wraps `mlx_vlm.apc` so that when `QUANTEEZE_APC_ENCRYPT` i
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import hmac
 import io
@@ -432,7 +433,7 @@ def _safetensors_dumps(arrays: dict[str, mx.array], metadata: dict[str, str]) ->
     mx.save_safetensors(buf, read, metadata=work_meta)
     if copied:
         del read
-        mx.clear_cache()
+        _clear_freed()
     return buf.getvalue()
 
 
@@ -522,21 +523,79 @@ def _resident(a):
         return a
     copy = _gpu_copy(a)
     del a
-    mx.clear_cache()
+    _clear_freed()
     return copy
 
 
+def _clear_freed():
+    """MLX's freed buffers cleared once the GPU's work is done: a buffer let go comes back to them only as the work
+    that read it is retired, after mx.eval returns, and cleared before that it stays among them for a later output
+    of its size -- where MLX keeps no managed memory (WSL2) a pinned host one, which a linear attention's window or
+    state then takes, read and written over PCIe that decode step."""
+    mx.synchronize()
+    mx.clear_cache()
+
+
+_READER = []          # [(stm_core's Model, (libcuda, context), its probe)] to read a GPU array by its address, or [None]
+
+
+def _reader():
+    if not _READER:
+        got = None
+        try:
+            from . import cuda_ple, stm_core
+            driver = cuda_ple._driver()
+            ext = stm_core.extension(quiet=True) if driver is not None else None
+            if ext is not None and hasattr(ext.Model, 'address_of'):
+                model = ext.Model(1)
+                probe = mx.zeros((4096,), mx.uint8, stream=mx.cpu)    # (kept: its buffer never goes back to MLX)
+                mx.eval(probe)
+                if stm_core.attach_cuda(model) and model.set_banks_in_vram(probe):
+                    driver[0].cuMemcpyDtoH_v2.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t]
+                    got = (model, driver, probe)
+        except (ImportError, OSError, RuntimeError, AttributeError):
+            got = None
+        _READER.append(got)
+    return _READER[0]
+
+
+def _read_by_driver(a: mx.array) -> Optional[np.ndarray]:
+    """An evaluated GPU array's bytes copied by the CUDA driver from where MLX holds it (stm_core's
+    Model.address_of reads MLX's buffer, not array::data()) into numpy's memory, or None where that cannot be done.
+    No pinned host buffer is made: the disk tier's writer runs beside a request's decode, and one it let go was handed
+    by MLX to the decode's next output of its size before it was cleared."""
+    reader = _reader() if a.nbytes else None
+    if reader is None:
+        return None
+    model, (cuda, context), _ = reader
+    address = model.address_of(a)
+    if not address:
+        return None
+    out = np.empty(int(a.nbytes), np.uint8)
+    cuda.cuCtxPushCurrent_v2(context)
+    try:
+        failed = cuda.cuMemcpyDtoH_v2(out.ctypes.data, address, out.nbytes)
+    finally:
+        cuda.cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
+    return None if failed else out
+
+
 def _bytes(a: mx.array) -> memoryview:
-    """Return `a`'s C-order bytes as a flat `uint8` `memoryview` (read from `_readable(a)`; the copy read, moved to
-    pinned host memory, let go and MLX's freed buffers cleared, so no later output reuses it)."""
+    """Return `a`'s C-order bytes as a flat `uint8` `memoryview` (read from `_readable(a)`: where that is a copy the
+    GPU made, read by the driver from where the GPU holds it (_read_by_driver), else the copy read, moved to pinned
+    host memory, let go and MLX's freed buffers cleared, so no later output reuses it)."""
     read = _readable(a)
     copied = read is not a
+    if copied:
+        got = _read_by_driver(read)
+        if got is not None:
+            return memoryview(got)
     if read.dtype in (mx.bfloat16, mx.float16):
         read = read.view(mx.uint16)
     out = memoryview(np.ascontiguousarray(np.array(read)).reshape(-1).view(np.uint8))
     if copied:
         del read
-        mx.clear_cache()
+        _clear_freed()
     return out
 
 
@@ -1244,6 +1303,9 @@ def install(store_cls=None, manager_cls=None) -> bool:
         return _resident(orig_from_bytes(data, entry))
 
     _apc._mlx_array_from_safetensors_bytes = _from_bytes          # (every restored tensor, mlx-vlm's reads too)
+    from . import cuda_ple
+    if cuda_ple.no_managed_memory():
+        _reader()                                  # (stm_core built here, not by the first write beside a decode)
 
     orig_store_init = store_cls.__init__
     orig_ensure_dir = store_cls._ensure_dir

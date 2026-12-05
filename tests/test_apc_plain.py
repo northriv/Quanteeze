@@ -107,6 +107,60 @@ def test_rows_with_padding_or_of_other_kinds_are_left_as_they_are():
     assert apc_plain.plain(lm, _warm(lm, prompt)[:-1]) is None
 
 
+def test_a_left_padding_processed_past_counts_as_none():
+    lm = _model()
+    mx.random.seed(5)
+    prompt = mx.random.randint(2, ARGS['vocab_size'], (1, 20))
+    warm = _warm(lm, prompt)
+    warm[0]._left_padding, warm[0]._left_padding_advance = mx.array([0]), 7   # (as mlx-vlm leaves it: -7)
+    assert warm[0].left_padding.item() == -7
+    made = apc_plain.plain(lm, warm)
+    assert made is not None and made[0].cache[0] is warm[0].cache[0]
+
+
+def _qwen4_model():
+    from mlx_vlm.models.qwen4_exp.config import ModelConfig, TextConfig as Q4TextConfig, VisionConfig
+    from mlx_vlm.models.qwen4_exp.language import LanguageModel as Q4LanguageModel
+    text = Q4TextConfig(model_type='qwen4_exp', hidden_size=128, num_hidden_layers=6, num_attention_heads=2,
+                        num_key_value_heads=1, head_dim=128, linear_num_value_heads=4, linear_num_key_heads=4,
+                        linear_key_head_dim=32, linear_value_head_dim=32, linear_conv_kernel_dim=4, num_experts=8,
+                        num_experts_per_tok=2, shared_expert_intermediate_size=128, moe_intermediate_size=128,
+                        rms_norm_eps=1e-6, vocab_size=256, max_position_embeddings=512, hc_count=4, hc_lowrank=64,
+                        full_attention_interval=3, indexer_n_heads=2, indexer_kv_heads=1, indexer_head_dim=64,
+                        indexer_budget=16, indexer_compress_ratio=4,
+                        rope_parameters={'type': 'default', 'mrope_section': [11, 11, 10], 'rope_theta': 10_000,
+                                         'partial_rotary_factor': 0.5})
+    mx.random.seed(0)
+    lm = Q4LanguageModel(text, ModelConfig(text_config=text, vision_config=VisionConfig(), model_type='qwen4_exp'))
+    lm.eval()
+    mx.eval(lm.parameters())
+    return lm
+
+
+def test_qsa_caches_of_qwen4_are_made_plain_and_decode_as_the_batch_caches_do_bit_for_bit():
+    from mlx_vlm.models.qwen4_exp.language import BatchQSAKVCache, QSAKVCache
+    lm = _qwen4_model()
+    mx.random.seed(5)
+    prompt = mx.random.randint(2, 256, (1, 45))
+    after = mx.random.randint(2, 256, (1, 6))
+    batch = _warm(lm, prompt)
+    assert any(type(c) is BatchQSAKVCache and c.index_keys is not None for c in batch)
+    want = _decode(lm, batch, after)
+    warm = _warm(lm, prompt)
+    made = apc_plain.plain(lm, warm)
+    assert [type(c).__name__ for c in made] == [type(c).__name__ for c in lm.make_cache()]
+    for new, old in zip(made, warm):
+        if type(new) is QSAKVCache:
+            assert new.keys is old.kv_cache.keys and new.offset == 45 and new.index_keys.shape[1] == 45
+    assert mx.array_equal(_decode(lm, made, after), want).item()
+    fresh = lm.make_cache()                                          # a fresh request's: the prompt, then the same
+    mx.eval(lm(prompt, cache=fresh).logits)
+    assert mx.array_equal(_decode(lm, fresh, after), want).item()
+    padded = _warm(lm, prompt)
+    next(c for c in padded if type(c) is BatchQSAKVCache).left_padding = mx.array([2])
+    assert apc_plain.plain(lm, padded) is None
+
+
 def test_install_gives_a_warm_request_alone_the_plain_caches_where_a_fresh_one_would_have_them(monkeypatch):
     class Batch:                                                     # PromptProcessingBatch's arguments that count
         def __init__(self, model, uids, input_ids, max_tokens, kv_bits=None, warm_cache=None,

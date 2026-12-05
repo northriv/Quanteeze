@@ -2,6 +2,7 @@
 """Tests for streaming AES-256-GCM sealing and unsealing in `quanteeze.apc_disk`."""
 import mlx.core as mx
 import numpy as np
+import pytest
 
 from quanteeze import apc_disk
 
@@ -596,3 +597,56 @@ def test_an_unsealed_tensor_is_copied_to_the_gpu_once(tmp_path, monkeypatch):
         got = apc_disk._apc._read_safetensors_tensor(path, 8 + n, header[name])
         assert got.dtype == a.dtype and got.shape == a.shape and mx.array_equal(got, a).item(), name
         assert copies == [a.shape], name
+
+
+def test_a_restored_tensor_lets_its_host_buffer_go_once_the_gpu_is_done(monkeypatch):
+    """The host-made tensor's buffer comes back to MLX's freed buffers only as the copy's work is retired: _resident
+    waits for the GPU before it clears them."""
+    from quanteeze import cuda_ple
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: True)
+    calls = []
+    monkeypatch.setattr(apc_disk.mx, 'synchronize', lambda *a, **k: calls.append('synchronize'))
+    monkeypatch.setattr(apc_disk.mx, 'clear_cache', lambda: calls.append('clear_cache'))
+    apc_disk._resident(mx.arange(10, dtype=mx.int32))
+    assert calls == ['synchronize', 'clear_cache']
+
+
+def test_the_writer_reads_a_gpu_copy_by_the_driver_and_no_host_buffer_is_handed_on():
+    """Where MLX keeps no managed memory (WSL2) the writer's copies are read by the CUDA driver from where the GPU holds
+    them (stm_core's Model.address_of), the bytes those np.array gives, and never moved to pinned host memory: the
+    GPU's outputs of their sizes made after are in its own memory.  (A few bytes MLX keeps in host memory from the
+    start, its small pool's: those are read as before.)"""
+    SMALL = 64
+    from quanteeze import cuda_ple
+    if not cuda_ple.no_managed_memory() or apc_disk._reader() is None:
+        pytest.skip('only where MLX keeps no managed memory and the C++ core reads its CUDA buffers (WSL2)')
+    model = apc_disk._reader()[0]
+    apc_disk._clear_freed()        # (no host buffer of an earlier test's left to MLX: the copies would be made in it)
+    arrays = _sample_arrays()      # (made from numpy: host memory, held to the end, so none goes back to MLX)
+    want = {}
+    for name, a in arrays.items():
+        a = a.view(mx.uint16) if a.dtype in (mx.bfloat16, mx.float16) else a
+        want[name] = np.ascontiguousarray(np.array(a)).reshape(-1).view(np.uint8).tobytes()
+    driven = []
+    own = apc_disk._read_by_driver
+
+    def spy(a):
+        got = own(a)
+        if a.nbytes >= SMALL:
+            driven.append(got is not None)
+        return got
+
+    try:
+        apc_disk._read_by_driver = spy
+        for name, a in arrays.items():
+            assert bytes(apc_disk._bytes(a)) == want[name], name
+            assert b''.join(bytes(p) for p in apc_disk._pieces(a, limit=64)) == want[name], name
+    finally:
+        apc_disk._read_by_driver = own
+    assert driven and all(driven)
+    for a in arrays.values():
+        if a.nbytes >= SMALL:
+            for _ in range(4):
+                out = a.view(apc_disk._SAME_SIZE[a.dtype.size]) + 1
+                mx.eval(out)
+                assert model.address_of(out), a.shape
