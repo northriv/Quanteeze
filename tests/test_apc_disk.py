@@ -599,6 +599,49 @@ def test_an_unsealed_tensor_is_copied_to_the_gpu_once(tmp_path, monkeypatch):
         assert copies == [a.shape], name
 
 
+def test_mlx_vlm_own_disk_tier_writes_and_restores_through_gpu_copies(tmp_path, monkeypatch):
+    """install_copies(): where MLX keeps no managed memory (WSL2) mlx_vlm.apc's mx saves a file with the arrays and
+    metadata mx.save_safetensors gives, reading copies of them (never the arrays), and loads each array as a copy the
+    GPU makes; elsewhere nothing changes."""
+    from quanteeze import cuda_ple
+    monkeypatch.setattr(apc_disk._apc, 'mx', apc_disk._apc.mx)
+    monkeypatch.setattr(apc_disk._apc, '_mlx_array_from_safetensors_bytes',
+                        apc_disk._apc._mlx_array_from_safetensors_bytes)
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: False)
+    assert not apc_disk.install_copies() and apc_disk._apc.mx is mx
+    monkeypatch.setattr(cuda_ple, 'no_managed_memory', lambda: True)
+    assert apc_disk.install_copies() and apc_disk.install_copies()
+    proxy = apc_disk._apc.mx
+    assert isinstance(proxy, apc_disk._CopyingMx) and proxy.array is mx.array and proxy.zeros is mx.zeros
+    assert apc_disk._apc._mlx_array_from_safetensors_bytes._quanteeze_resident
+    arrays = {name: a for name, a in _sample_arrays().items() if a.size}   # (mlx-vlm takes empty ones out itself)
+    meta = {'layout': 'layer_major_v2', 'num_layers': '3'}
+    read = []
+    own = np.array
+
+    def spy(obj, *args, **kwargs):
+        read.append(id(obj))
+        return own(obj, *args, **kwargs)
+
+    monkeypatch.setattr(apc_disk.np, 'array', spy)
+    proxy.save_safetensors(str(tmp_path / 'got.safetensors'), arrays, metadata=meta)
+    assert not {id(a) for a in arrays.values()} & set(read)
+    monkeypatch.setattr(apc_disk.np, 'array', own)
+    loaded, got_meta = mx.load(str(tmp_path / 'got.safetensors'), return_metadata=True)
+    _assert_arrays_equal(loaded, arrays)
+    assert got_meta == meta
+    copies = []
+    gpu_copy = apc_disk._gpu_copy
+
+    def counted(a):
+        copies.append(a.shape)
+        return gpu_copy(a)
+
+    monkeypatch.setattr(apc_disk, '_gpu_copy', counted)
+    _assert_arrays_equal(proxy.load(str(tmp_path / 'got.safetensors')), arrays)
+    assert sorted(copies) == sorted(a.shape for a in arrays.values())
+
+
 def test_a_restored_tensor_lets_its_host_buffer_go_once_the_gpu_is_done(monkeypatch):
     """The host-made tensor's buffer comes back to MLX's freed buffers only as the copy's work is retired: _resident
     waits for the GPU before it clears them."""

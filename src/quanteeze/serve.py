@@ -1712,6 +1712,7 @@ def main():
     os.environ.setdefault('APC_CHECKPOINT_ENTRIES', '32')
     apc_disk.ON[0] = not variables.off('QUANTEEZE_APC_ENCRYPT')
     apc_disk.use_precision(_precision)
+    apc_disk.install_copies()                   # (WSL2: mlx-vlm's own disk tier too, through the GPU's copies)
     if apc_disk.ON[0]:
         apc_disk.install()
         atexit.register(

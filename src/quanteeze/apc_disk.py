@@ -39,6 +39,7 @@ import struct
 import subprocess
 import sys
 import threading
+import types
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence, Tuple
@@ -1287,6 +1288,79 @@ def _query_block_chain(
     return out
 
 
+def _wrap_reads() -> None:
+    """mlx-vlm's _mlx_array_from_safetensors_bytes, through which every tensor the disk tier restores is made (its
+    own reads and install()'s), giving _resident()'s copy.  Once."""
+    orig_from_bytes = _apc._mlx_array_from_safetensors_bytes
+    if getattr(orig_from_bytes, '_quanteeze_resident', False):
+        return
+
+    def _from_bytes(data, entry):
+        return _resident(orig_from_bytes(data, entry))
+
+    _from_bytes._quanteeze_resident = True
+    _apc._mlx_array_from_safetensors_bytes = _from_bytes
+
+
+def _save_safetensors(file, arrays, metadata=None):
+    """mx.save_safetensors(file, arrays, metadata), the bytes the same, written from copies the GPU makes and the
+    driver reads (_pieces: _bytes), so the arrays -- mlx-vlm's live KV caches -- stay where they are."""
+    path = str(file)
+    if not path.endswith('.safetensors'):
+        path += '.safetensors'
+    try:
+        names, work_arrays, _header, preamble, _ = _prepare_safetensors_record(dict(arrays), dict(metadata or {}))
+    except KeyError:                                     # (a dtype the record does not name)
+        return mx.save_safetensors(file, arrays, metadata=metadata)
+    with open(path, 'wb') as f:
+        f.write(preamble)
+        for name in names:
+            for piece in _pieces(work_arrays[name]):
+                f.write(piece)
+
+
+def _load(file, *args, **kwargs):
+    """mx.load(...), each array a copy the GPU makes (_resident) and the one made from the file's bytes let go."""
+    got = mx.load(file, *args, **kwargs)
+    arrays = got[0] if isinstance(got, tuple) else got
+    if not isinstance(arrays, dict):
+        return got
+    out = {}
+    for name in list(arrays):
+        out[name] = _resident(arrays.pop(name))
+    return (out, *got[1:]) if isinstance(got, tuple) else out
+
+
+class _CopyingMx(types.ModuleType):
+    """mlx.core as mlx_vlm.apc sees it once install_copies() ran: save_safetensors and load through the GPU's copies."""
+
+    def __init__(self):
+        super().__init__(mx.__name__)
+
+    def __getattr__(self, name):
+        return getattr(mx, name)
+
+    save_safetensors = staticmethod(_save_safetensors)
+    load = staticmethod(_load)
+
+
+def install_copies() -> bool:
+    """Where MLX keeps no managed memory (WSL2), mlx-vlm's own disk tier (QUANTEEZE_APC_ENCRYPT=off; and install()'s
+    unsealed fallbacks) writes from copies the GPU makes and restores into copies it makes: its writer's
+    mx.save_safetensors would read the live KV caches and linear attention states (array::data()), moving them to
+    pinned host memory, where every decode step after reads and writes them over PCIe (Qwen4-35B-A3B-4bit on WSL2:
+    about 2 tok/s against 17-20), and what mx.load and its tensor reads make from the file's bytes is pinned host
+    memory too.  Installed once; whether it is (False elsewhere)."""
+    from . import cuda_ple
+    if not cuda_ple.no_managed_memory():
+        return False
+    _wrap_reads()
+    if not isinstance(_apc.mx, _CopyingMx):
+        _apc.mx = _CopyingMx()
+        _reader()                                  # (stm_core built here, not by the first write beside a decode)
+    return True
+
+
 def install(store_cls=None, manager_cls=None) -> bool:
     """Install convergent AES-256-GCM sealing on `mlx_vlm.apc.DiskBlockStore`."""
     store_cls = _apc.DiskBlockStore if store_cls is None else store_cls
@@ -1297,12 +1371,7 @@ def install(store_cls=None, manager_cls=None) -> bool:
     orig_hash_tokens = _apc._hash_tokens
     orig_read_metadata = _apc._read_safetensors_metadata
     orig_read_tensor = _apc._read_safetensors_tensor
-    orig_from_bytes = _apc._mlx_array_from_safetensors_bytes
-
-    def _from_bytes(data, entry):
-        return _resident(orig_from_bytes(data, entry))
-
-    _apc._mlx_array_from_safetensors_bytes = _from_bytes          # (every restored tensor, mlx-vlm's reads too)
+    _wrap_reads()
     from . import cuda_ple
     if cuda_ple.no_managed_memory():
         _reader()                                  # (stm_core built here, not by the first write beside a decode)
