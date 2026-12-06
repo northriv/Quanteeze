@@ -9,12 +9,12 @@
 [![License: GPL-2.0-only OR PolyForm Shield 1.0.0](https://img.shields.io/badge/License-GPL--2.0--only_OR_PolyForm_Shield_1.0.0-blue.svg)](#ライセンスlicense)
 [![GitHub](https://img.shields.io/badge/GitHub-northriv%2FQuanteeze-181717?logo=github)](https://github.com/northriv/Quanteeze)
 ![Python 3.12+ | C++20](https://img.shields.io/badge/Python-3.12%2B_%7C_C%2B%2B20-3776AB)
-![Platform: macOS (Metal) | Linux (CUDA)](https://img.shields.io/badge/platform-macOS_%28Metal%29_%7C_Linux_%28CUDA%29-lightgrey)
+![Platform: macOS (Metal) | Linux (CUDA) | Windows (WSL2, CUDA)](https://img.shields.io/badge/platform-macOS_%28Metal%29_%7C_Linux_%28CUDA%29_%7C_Windows_%28WSL2%2C_CUDA%29-lightgrey)
 [![kamestm: arXiv 2608.12024](https://img.shields.io/badge/kamestm-arXiv%3A2608.12024-b31b1b.svg)](https://arxiv.org/abs/2608.12024)
 
 **[English](README.md)** | **日本語**
 
-Apple Silicon Mac や NVIDIA GPU 搭載の Linux マシンで、巨大な MoE（Mixture-of-Experts）や VLM/LLM モデルをそのまま、または手軽に省メモリ化して配信できる MLX 推論サーバーです。均一な低ビット量子化や、形式検証済みのロックフリー C++20 STM（[`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm)）および 4 階層プールアロケータ（[`kamepoolalloc`](https://github.com/northriv/kamepoolalloc)）による自動 SSD / ホスト RAM ストリーミング、内蔵ブラウザ UI、さらに **OpenAI 互換 API（Responses API / Codex CLI 対応）** と **Anthropic Messages API（Claude Code 対応）** を標準で備えています。
+Apple Silicon Mac や NVIDIA GPU 搭載の Linux マシン、**[WSL2](#windowswsl2) 上の Windows** で、巨大な MoE（Mixture-of-Experts）や VLM/LLM モデルをそのまま、または手軽に省メモリ化して配信できる MLX 推論サーバーです。均一な低ビット量子化や、形式検証済みのロックフリー C++20 STM（[`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm)）および 4 階層プールアロケータ（[`kamepoolalloc`](https://github.com/northriv/kamepoolalloc)）による自動 SSD / ホスト RAM ストリーミング、内蔵ブラウザ UI、さらに **OpenAI 互換 API（Responses API / Codex CLI 対応）** と **Anthropic Messages API（Claude Code 対応）** を標準で備えています。WSL2 は MLX に managed メモリを与えませんが、エキスパートとプロンプトキャッシュは VRAM に保ちます。
 
 [クイックスタート（macOS）](#はじめて試す方へクイックスタート) · [アプリ接続（Claude Code / Codex / KAME）](#7-claude-codecodex-cli-や他のアプリからつなぐ) · [Linux（NVIDIA GPU）](#linuxnvidia-gpuのクイックスタート) · [Windows（WSL2）](#windowswsl2) · [実機ベンチマーク](#実機での動作速度例--experts-gguf) · [主な特徴・仕組み](#主な特徴仕組み) · [対応モデル](#対応モデルアーキテクチャ) · [環境変数リファレンス](#主な環境変数設定リファレンス) · [バージョン履歴](#バージョン履歴) · [引用（Citing）](#引用citing) · [ライセンス](#ライセンスlicense)
 
@@ -623,6 +623,8 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## バージョン履歴
 
+- **0.9.4**（2026-12-06）
+  - **WSL2 で APC の暗号化なしでも KV キャッシュを VRAM に保持**：`QUANTEEZE_APC_ENCRYPT=off` のときのディスクの層は `mlx-vlm` のもので、その書き手が使用中の KV キャッシュと線形アテンションの状態を固定したホストのメモリへ移していました。暗号化の有無にかかわらず入る `apc_disk.install_copies()` で、GPU の写しをドライバで読んで書き、読み込みも GPU の写しにします。WSL2 の Qwen4-35B-A3B-4bit、暗号化なしで、新しい問いが 2.1 → 17.6 tok/s、読み戻した問いが 2.0 → 19.7（組にした測定）。
 - **0.9.3**（2026-12-05）
   - **WSL2 でエキスパートとプロンプトキャッシュを VRAM に保持**：MLX が managed メモリを使わない環境（`cuda_ple.no_managed_memory()`：WSL2）で、C++ のオンデマンド配信エンジンが VRAM に置くエキスパートを GPU の番地で登録するようにしました（`QUANTEEZE_DEMAND_STM_KEEP_VRAM`。以前はすべて固定したホストのメモリへ移っていました）。APC のディスクの層は GPU の写しから書き、戻したテンソルを VRAM へ写すので、使用中の KV キャッシュがホストへ移らなくなりました。両方あわせて、RTX 5060 Ti の Qwen4-35B-A3B-4bit で新しい問いのデコードが 2.2〜2.4 から 19〜20 tok/s になりました（短い測定）。
   - **キャッシュから読み戻した問いを新しい問いの速さで**：単独の要求でプロンプトキャッシュから読み戻した問いを、Qwen4 の QSA 層もモデルのふつうのキャッシュで配信します（`apc_plain`）。`ArraysCache` の 0 未満の left padding は詰め物なしと見ます。WSL2 ではディスクの層が固定したホストのバッファを MLX の解放済みバッファへ返しません。戻すときは GPU を待ってから消し、書く写しは CUDA ドライバで読みます（`stm_core` に `Model.address_of` を追加）。Qwen4-35B-A3B-4bit でディスクから戻した問いが 13.6〜13.7 → 20.0 tok/s（組にした測定）。

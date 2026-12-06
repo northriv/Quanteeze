@@ -9,12 +9,12 @@
 [![License: GPL-2.0-only OR PolyForm Shield 1.0.0](https://img.shields.io/badge/License-GPL--2.0--only_OR_PolyForm_Shield_1.0.0-blue.svg)](#license)
 [![GitHub](https://img.shields.io/badge/GitHub-northriv%2FQuanteeze-181717?logo=github)](https://github.com/northriv/Quanteeze)
 ![Python 3.12+ | C++20](https://img.shields.io/badge/Python-3.12%2B_%7C_C%2B%2B20-3776AB)
-![Platform: macOS (Metal) | Linux (CUDA)](https://img.shields.io/badge/platform-macOS_%28Metal%29_%7C_Linux_%28CUDA%29-lightgrey)
+![Platform: macOS (Metal) | Linux (CUDA) | Windows (WSL2, CUDA)](https://img.shields.io/badge/platform-macOS_%28Metal%29_%7C_Linux_%28CUDA%29_%7C_Windows_%28WSL2%2C_CUDA%29-lightgrey)
 [![kamestm: arXiv 2608.12024](https://img.shields.io/badge/kamestm-arXiv%3A2608.12024-b31b1b.svg)](https://arxiv.org/abs/2608.12024)
 
 **English** | **[日本語](README.ja.md)**
 
-Fast MLX inference server for large Mixture-of-Experts (MoE) and dense language / vision-language models on **Apple Silicon (Metal)** and **NVIDIA GPUs (CUDA)**. Quanteeze combines uniform low-bit expert quantization, automatic on-demand SSD and host-RAM streaming powered by the formally verified lock-free C++20 [`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm) STM engine and four-tier [`kamepoolalloc`](https://github.com/northriv/kamepoolalloc) pool allocator, bit-verified Metal/CUDA decode kernels, a built-in Browser UI, and native **OpenAI-compatible APIs (including Responses API for Codex CLI)** and **Anthropic Messages API (for Claude Code)** on a single port.
+Fast MLX inference server for large Mixture-of-Experts (MoE) and dense language / vision-language models on **Apple Silicon (Metal)** and **NVIDIA GPUs (CUDA)**, on Linux and on **Windows through [WSL2](#windows-wsl2)**, where the experts and prompt caches are kept in VRAM though WSL2 gives MLX no managed memory. Quanteeze combines uniform low-bit expert quantization, automatic on-demand SSD and host-RAM streaming powered by the formally verified lock-free C++20 [`kamestm`](https://github.com/northriv/KAME/tree/master/kamestm) STM engine and four-tier [`kamepoolalloc`](https://github.com/northriv/kamepoolalloc) pool allocator, bit-verified Metal/CUDA decode kernels, a built-in Browser UI, and native **OpenAI-compatible APIs (including Responses API for Codex CLI)** and **Anthropic Messages API (for Claude Code)** on a single port.
 
 [Quick Start (macOS)](#quick-start-macos) · [Connect Apps (Claude Code / Codex / KAME)](#7-connecting-claude-code-codex-cli-and-other-apps) · [Linux (NVIDIA GPU)](#quick-start-linux--nvidia-gpu) · [Windows (WSL2)](#windows-wsl2) · [Real-World Benchmark](#real-world-benchmark---experts-gguf) · [Architecture & Features](#architecture--features) · [Supported Models](#supported-models) · [Environment Variables](#environment-variables) · [Version History](#version-history) · [Citing](#citing) · [License](#license)
 
@@ -620,6 +620,8 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## Version History
 
+- **0.9.4** (2026-12-06)
+  - **WSL2: KV caches in VRAM with APC encryption off**: with `QUANTEEZE_APC_ENCRYPT=off` the disk tier is `mlx-vlm`'s own, whose writer moved the live KV caches and linear attention states to pinned host memory. `apc_disk.install_copies()`, installed whatever the encryption, has it write from GPU copies the driver reads and load into GPU copies. Qwen4-35B-A3B-4bit on WSL2 with encryption off: new prompts 2.1 → 17.6 tok/s, read back 2.0 → 19.7 (paired runs).
 - **0.9.3** (2026-12-05)
   - **WSL2: experts and prompt caches kept in VRAM**: Where MLX keeps no managed memory (`cuda_ple.no_managed_memory()`: WSL2), the C++ on-demand engine registers the experts it keeps in VRAM by their GPU addresses (`QUANTEEZE_DEMAND_STM_KEEP_VRAM`); before, they all moved to pinned host memory. The APC disk tier writes from GPU copies and copies restored tensors into VRAM, so the live KV caches no longer move to host memory. Together, Qwen4-35B-A3B-4bit on an RTX 5060 Ti decoded new prompts at 19–20 tok/s, from 2.2–2.4 (short runs).
   - **Prompts read back from the cache at a new prompt's speed**: a request alone read back from the prompt cache is served on the model's plain caches for Qwen4's QSA layers too (`apc_plain`), and an `ArraysCache` left padding below 0 counts as none. On WSL2 the disk tier gives no pinned host buffer back to MLX's freed buffers: a restore waits for the GPU before clearing them, and the writer reads its GPU copies through the CUDA driver (`stm_core`'s new `Model.address_of`). Qwen4-35B-A3B-4bit read back from the disk tier: 13.6–13.7 → 20.0 tok/s (paired runs).
