@@ -28,6 +28,7 @@ into every request's salt, the disk tier's too: a prefix cached under other
 settings is computed again, not read.
 """
 import hashlib
+import sys
 import threading
 from collections import OrderedDict
 
@@ -130,6 +131,23 @@ def _note(full, base, hashes):
             _PLANS.popitem(last=False)
 
 
+SALTS = [None]                  # the last request's salt parts as logged (_told)
+
+
+def _told(tenant, image_hash, media, tag):
+    """Log any change in a request's prompt-cache salt components relative to the previous request."""
+    parts = (
+        ('tenant', tenant),
+        ('image', bool(image_hash)),
+        ('media', tuple(sorted(k for k, v in (media or {}).items() if v is not None))),
+        ('precision', tag),
+    )
+    before, SALTS[0] = SALTS[0], parts
+    if before is not None and before != parts:
+        changed = '; '.join(f'{k} {a!r} -> {b!r}' for (k, a), (_, b) in zip(before, parts) if a != b)
+        print(f"quanteeze: the prompt cache's salt changed: {changed}", file=sys.stderr, flush=True)
+
+
 def install(generator_cls, batch_cls, manager_cls):
     """Wrap ResponseGenerator, BatchGenerator and APCManager (mlx-vlm's) for image-aware prefixes."""
     preprocess = generator_cls._preprocess_request
@@ -147,6 +165,7 @@ def install(generator_cls, batch_cls, manager_cls):
         tag = PRECISION[0]() if PRECISION[0] is not None and model is not None else None
         full = _precise(semantic(tenant=tenant, image_hash=image_hash, media=media, model=model,
                                  processor=processor), tag)
+        _told(tenant, image_hash, media, tag)
         hashes, _LOCAL.images = getattr(_LOCAL, 'images', None), None
         if hashes and image_hash and not any(v is not None for v in (media or {}).values()):
             base = _precise(semantic(tenant=tenant, image_hash=0, media=media, model=model, processor=processor), tag)

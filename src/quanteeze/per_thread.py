@@ -37,6 +37,7 @@ class _Pass(threading.local):
         self.request_uid = None
         self.birth = 0
         self.memo = {}
+        self.item_tools = None
 
 
 PASS = _Pass()

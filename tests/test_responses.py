@@ -260,3 +260,159 @@ def test_qwen_rendered_prompt_prefix_and_image_positions_stay_stable_across_turn
     # Turn 2 prefix (including Image 1 and Image 1 resize notice) is preserved verbatim in Turn 3.
     p2_prefix = p2.removesuffix('<|im_start|>assistant\n<think>\n')
     assert p3.startswith(p2_prefix)
+
+
+_EXEC = {
+    'type': 'custom',
+    'name': 'exec',
+    'description': 'Run JavaScript in the workspace.',
+    'format': {'type': 'grammar', 'syntax': 'lark', 'definition': 'start: /.+/s'},
+}
+_FREE_CUSTOM = {
+    'type': 'custom',
+    'name': 'note',
+    'description': 'Write a free-text note.',
+}
+_SHELL = {
+    'type': 'function',
+    'name': 'list_agents',
+    'description': 'List agents.',
+    'parameters': {'type': 'object'},
+}
+
+
+def test_custom_tools_reach_model_and_registry_is_patched_across_server_modules():
+    from mlx_vlm.server import compaction, openai, responses_state
+
+    assert responses.install() is True
+    assert openai._response_tool_registry is responses_state._response_tool_registry
+    assert compaction._response_tool_registry is responses_state._response_tool_registry
+
+    tools, registry = responses_state._response_tool_registry([_EXEC, _FREE_CUSTOM, _SHELL])
+    by_name = {t['function']['name']: t['function'] for t in tools}
+    assert set(by_name) == {'exec', 'note', 'list_agents'}
+    assert registry == {'exec': 'custom', 'note': 'custom', 'list_agents': 'function'}
+    assert by_name['exec']['parameters']['properties'] == {
+        'input': {'type': 'string', 'description': "the tool's input, as free text"}
+    }
+    assert by_name['exec']['parameters']['required'] == ['input']
+    assert 'start: /.+/s' in by_name['exec']['description']
+    assert 'The input is free text, given as the `input` parameter.' in by_name['note']['description']
+
+
+def test_custom_tool_call_round_trip_and_commentary_merge():
+    from mlx_vlm.server import responses_state
+
+    responses.install()
+    _, registry = responses_state._response_tool_registry([_EXEC])
+    code = 'const r = await tools.exec_command({cmd: "pwd"});\nconsole.log(r.output);\n'
+    call = {'id': 'call_1', 'function': {'name': 'exec', 'arguments': json.dumps({'input': code})}}
+    item = responses_state._tool_call_to_response_item(call, registry)
+    assert item['type'] == 'custom_tool_call'
+    assert item['call_id'] == 'call_1'
+    assert item['name'] == 'exec'
+    assert item['input'] == code
+
+    messages, images = responses_state._response_items_to_chat([
+        {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Running exec.'}]},
+        item,
+        {'type': 'custom_tool_call_output', 'call_id': 'call_1', 'output': '/Users/x'},
+    ])
+    assert images == []
+    assert [m['role'] for m in messages] == ['assistant', 'tool']
+    assert messages[0]['content'] == 'Running exec.'
+    function = messages[0]['tool_calls'][0]['function']
+    assert function['name'] == 'exec'
+    assert function['arguments'] in ({'input': code}, json.dumps({'input': code}))
+    assert messages[1] == {'role': 'tool', 'tool_call_id': 'call_1', 'content': '/Users/x'}
+
+
+def test_deepseek_v41_dsml_custom_tool_call_parses_as_custom_tool_call():
+    from mlx_vlm.server import responses_state
+    from quanteeze import dsml
+
+    responses.install()
+    tools, registry = responses_state._response_tool_registry([_EXEC])
+    text = (
+        'Checking.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="exec">\n'
+        '<｜DSML｜ parameter name="input" string="true">console.log(1);\n</｜DSML｜ parameter>\n'
+        '</｜DSML｜ invoke>\n</｜DSML｜ calls>'
+    )
+    items, clean, *_ = responses_state._response_output_items_from_text(
+        text, 'msg_1', dsml.parser_v41, tools, registry, None, None, 'rs_1'
+    )
+    calls = [i for i in items if i['type'] == 'custom_tool_call']
+    assert len(calls) == 1
+    assert calls[0]['name'] == 'exec'
+    assert calls[0]['input'] == 'console.log(1);\n'
+    assert 'DSML' not in clean
+
+
+def test_additional_tools_populated_and_never_leaks_across_requests():
+    from mlx_vlm.server import compaction, responses_state
+
+    responses.install()
+    additional = {
+        'type': 'additional_tools',
+        'role': 'developer',
+        'tools': [{'type': 'namespace', 'name': 'functions', 'description': '', 'tools': [_EXEC, _SHELL]}],
+    }
+    user_item = {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'pwd'}]}
+
+    messages, _ = responses_state._response_items_to_chat([additional, user_item])
+    assert [m['role'] for m in messages] == ['user']
+    tools, registry = responses_state._response_tool_registry(None)
+    assert registry == {'exec': 'custom', 'list_agents': 'function'}
+    assert len(tools) == 2
+
+    # 1. A subsequent _response_tool_registry(None) without new items must not reuse consumed tools.
+    assert responses_state._response_tool_registry(None) == ([], {})
+
+    # 2. An empty items list after a populated render_prompt must clear ITEM_TOOLS and never leak.
+    responses_state._response_items_to_chat([additional, user_item])
+    responses_state._response_items_to_chat([])
+    assert responses_state._response_tool_registry(None) == ([], {})
+
+    # 3. Compaction validate_items on plain items must overwrite any leftover ITEM_TOOLS.
+    responses_state._response_items_to_chat([additional, user_item])
+    compaction.validate_items([user_item])
+    assert compaction._response_tool_registry(None) == ([], {})
+
+
+def test_compaction_validate_items_and_safe_boundaries_support_custom_tools():
+    from mlx_vlm.server import compaction
+
+    responses.install()
+    items = [
+        {
+            'type': 'additional_tools',
+            'role': 'developer',
+            'tools': [{'type': 'namespace', 'name': 'functions', 'description': '', 'tools': [_EXEC]}],
+        },
+        {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'run'}]},
+        {'type': 'custom_tool_call', 'call_id': 'c1', 'name': 'exec', 'input': 'console.log(1)'},
+        {'type': 'custom_tool_call_output', 'call_id': 'c1', 'output': '1'},
+        {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'next'}]},
+    ]
+    compaction.validate_items(items)
+    tools, registry = compaction._response_tool_registry(None)
+    assert len(tools) == 1 and registry == {'exec': 'custom'}
+
+    boundaries = compaction.safe_boundaries(items)
+    # Index 3 is between custom_tool_call (2) and custom_tool_call_output (3): must never split there.
+    assert 3 not in boundaries
+    # Index 4 is immediately after custom_tool_call_output (3) / start of next user turn.
+    assert 4 in boundaries
+
+
+def test_apc_images_salt_change_logged_to_stderr(capsys, monkeypatch):
+    from quanteeze import apc_images
+
+    monkeypatch.setattr(apc_images, 'SALTS', [None])
+    apc_images._told(None, 0, {'audio': None}, '4bit')
+    apc_images._told(None, 0, {'audio': None}, '4bit')
+    assert 'salt changed' not in capsys.readouterr().err
+    apc_images._told(None, 0, {'audio': None}, '2bit')
+    err = capsys.readouterr().err
+    assert "quanteeze: the prompt cache's salt changed: precision '4bit' -> '2bit'" in err
+    assert 'tenant' not in err
