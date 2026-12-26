@@ -623,6 +623,9 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## バージョン履歴
 
+- **0.10.0**（2026-12-26）
+  - **Responses API のカスタムツール・`additional_tools` 対応**：`/v1/responses` でカスタムツール（`type="custom"`、Codex の `exec` や文法指定ツール等）のモデル公開・`custom_tool_call` 出力・履歴や compaction をまたぐ再変換に対応し、`additional_tools` 入力項目（名前空間ラッパーを含む）からのツール抽出およびプロンプトキャッシュ salt 変更時のログ出力（`apc_images`）を追加しました。
+  - **`QUANTEEZE_REQUEST_THREADS` 下での DFlash2 greedy ドラフト修正**：`mtp.load_external` で `draft_block_greedy` をインスタンス属性ではなく `DFlash2DraftModel` クラス側に設定するようにし、ワーカースレッドの浅いコピー（`request_threads._drafter`）で `temperature=0` の要求が未 bind の元ドラフタを呼んで 500 エラーになる不具合を修正しました。
 - **0.9.4**（2026-12-06）
   - **WSL2 で APC の暗号化なしでも KV キャッシュを VRAM に保持**：`QUANTEEZE_APC_ENCRYPT=off` のときのディスクの層は `mlx-vlm` のもので、その書き手が使用中の KV キャッシュと線形アテンションの状態を固定したホストのメモリへ移していました。暗号化の有無にかかわらず入る `apc_disk.install_copies()` で、GPU の写しをドライバで読んで書き、読み込みも GPU の写しにします。WSL2 の Qwen4-35B-A3B-4bit、暗号化なしで、新しい問いが 2.1 → 17.6 tok/s、読み戻した問いが 2.0 → 19.7（組にした測定）。
 - **0.9.3**（2026-12-05）

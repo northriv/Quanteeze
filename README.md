@@ -620,6 +620,9 @@ uv run python bench/llamacpp/batched_bench.py --url 127.0.0.1:8765 --checkpoint 
 
 ## Version History
 
+- **0.10.0** (2026-12-26)
+  - **Responses API custom tools & `additional_tools`**: `/v1/responses` now exposes custom tools (`type="custom"`, e.g. Codex `exec` and grammar-formatted tools) to the model, emits `custom_tool_call` items, rewrites `custom_tool_call` / `custom_tool_call_output` history items back across turns and compaction, extracts tools from `additional_tools` input items (including namespace wrappers), and logs prompt-cache salt changes (`apc_images`).
+  - **DFlash2 greedy drafting under `QUANTEEZE_REQUEST_THREADS`**: `mtp.load_external` now sets `draft_block_greedy` on the `DFlash2DraftModel` class rather than as an instance-bound attribute, preventing `temperature=0` requests on worker-thread shallow copies (`request_threads._drafter`) from invoking the unbound original drafter.
 - **0.9.4** (2026-12-06)
   - **WSL2: KV caches in VRAM with APC encryption off**: with `QUANTEEZE_APC_ENCRYPT=off` the disk tier is `mlx-vlm`'s own, whose writer moved the live KV caches and linear attention states to pinned host memory. `apc_disk.install_copies()`, installed whatever the encryption, has it write from GPU copies the driver reads and load into GPU copies. Qwen4-35B-A3B-4bit on WSL2 with encryption off: new prompts 2.1 → 17.6 tok/s, read back 2.0 → 19.7 (paired runs).
 - **0.9.3** (2026-12-05)
