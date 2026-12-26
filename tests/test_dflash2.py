@@ -855,3 +855,49 @@ def test_qsa_batch_indexer_ragged_left_and_right_padding_bit_for_bit(monkeypatch
             for (k, p), (k2, p2) in zip(mine_r[0], theirs_r[0]):
                 assert k.shape == k2.shape and mx.array_equal(k, k2).item()
                 assert p.shape == p2.shape and mx.array_equal(p, p2).item()
+
+
+def test_request_thread_drafter_copy_drafts_greedily_on_its_own(tmp_path):
+    """A request-thread shallow copy of a DFlash2 drafter binds `draft_block_greedy` to itself,
+    so greedy drafting works even while the original loaded drafter remains unbound."""
+    from mlx_vlm.models.qwen4_exp.config import ModelConfig, VisionConfig
+    from mlx_vlm.models.qwen4_exp.language import LanguageModel
+    from quanteeze import request_threads
+
+    mx.random.seed(0)
+    cfg = _make_qwen4_text_config(num_layers=6)
+    model_cfg = ModelConfig(
+        text_config=cfg,
+        vision_config=VisionConfig(),
+        model_type='qwen4_exp',
+        vocab_size=cfg.vocab_size,
+    )
+    lm = LanguageModel(cfg, config=model_cfg)
+    lm.apply(lambda a: a.astype(mx.bfloat16))
+    mx.eval(lm.parameters())
+    qwen4_exp.install(lm)
+
+    target_layers = [1, 3, 5]
+    ckpt_dir = _save_dflash2_checkpoint(
+        tmp_path / 'dflash2', target_layer_ids=target_layers, num_target_layers=6
+    )
+    drafter, _ = mtp.load_external(ckpt_dir, bits=None, target_model=lm)
+    mine = request_threads._drafter(SimpleNamespace(draft_model=drafter))
+    state = mine.reset(lm)
+
+    assert 'draft_block_greedy' not in vars(drafter)
+    assert 'draft_block_greedy' not in vars(mine)
+    assert mine.draft_block_greedy.__self__ is mine
+    assert drafter.embed_tokens is None
+
+    prompt = mx.array([[3, 17, 42, 99]], dtype=mx.int32)
+    out = lm(prompt, cache=lm.make_cache(), capture_layer_ids=target_layers)
+    drafts = mine.draft_block_greedy(
+        5,
+        mx.concatenate(out.hidden_states, axis=-1),
+        state,
+        3,
+        lambda x: mx.argmax(x, axis=-1),
+    )
+    mx.eval(drafts)
+    assert drafts.shape == (1, 2)

@@ -228,9 +228,11 @@ def load_external(source, bits=2, target_model=None):
     """Load an external DFlash/DFlash2/MTP drafter checkpoint `source` and pair it for speculative serving."""
     from mlx_vlm.speculative.drafters import load_drafter, validate_drafter_compatibility
     drafter, kind = load_drafter(str(source))
-    if hasattr(drafter, 'candidate_selector'):
+    if hasattr(drafter, 'candidate_selector') and hasattr(drafter, 'draft_block'):
         # DFlash2DraftModel inherits DFlashDraftModel.draft_block_greedy, which bypasses CandidateSelector.select.
-        object.__setattr__(drafter, 'draft_block_greedy', drafter.draft_block)
+        # Set on the class so a request-thread shallow copy (request_threads._drafter) binds to the copy, not the
+        # unbound original instance.
+        type(drafter).draft_block_greedy = type(drafter).draft_block
     if target_model is not None:
         validate_drafter_compatibility(target_model, drafter, kind)
     if switches(drafter) and bits is not None:
